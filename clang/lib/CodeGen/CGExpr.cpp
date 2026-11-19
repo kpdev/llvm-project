@@ -6507,17 +6507,22 @@ RValue CodeGenFunction::EmitCall(QualType CalleeType,
         !FD->getRecordDeclsGenArgsForPPMM().IsSpecialization) {
       unsigned Arity = DemanglePPMM(FD->getName()).second;
       SmallVector<PPSpecArg, 4> Specs;
+      bool HasConcreteArgument = false;
       for (unsigned I = 0; I != Arity; ++I) {
         QualType Type = E->getArg(I)->IgnoreParenImpCasts()->getType();
-        if (!Type->isPointerType())
-          break;
-        const auto *RD = Type->getPointeeType()->getAsRecordDecl();
-        if (!RD || !IsPPStructSpecialization(RD->getName()))
-          break;
-        Specs.push_back({RD->getName(), false});
+        const auto *RD = Type->isPointerType()
+                             ? Type->getPointeeType()->getAsRecordDecl()
+                             : nullptr;
+        bool Concrete = RD && IsPPStructSpecialization(RD->getName());
+        HasConcreteArgument |= Concrete;
+        Specs.push_back({Concrete ? RD->getName() : StringRef(), false});
       }
-      if (Specs.size() == Arity) {
-        auto Name = ManglePPMMSpecialization(FD->getName(), Specs);
+      if (HasConcreteArgument) {
+        bool AllConcrete = llvm::all_of(Specs, [](const PPSpecArg &Spec) {
+          return !Spec.TypeName.empty();
+        });
+        auto Name = AllConcrete ? ManglePPMMSpecialization(FD->getName(), Specs)
+                                : std::string();
         LocalCallOrInvoke->setMetadata(
             "pp.call.candidate",
             llvm::MDNode::get(getLLVMContext(),

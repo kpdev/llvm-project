@@ -48,9 +48,14 @@
 #include "clang/CodeGen/BackendUtil.h"
 #include "clang/CodeGen/ConstantInitBuilder.h"
 #include "clang/Frontend/FrontendDiagnostic.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Analysis/AliasAnalysis.h"
+#include "llvm/Analysis/AssumptionCache.h"
+#include "llvm/Analysis/BasicAliasAnalysis.h"
+#include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/IR/AttributeMask.h"
@@ -90,6 +95,10 @@ static llvm::cl::opt<bool> LimitedCoverage(
 static llvm::cl::opt<bool> PPGuardedDispatch(
     "pp-guarded-dispatch", llvm::cl::Hidden, llvm::cl::init(true),
     llvm::cl::desc("Promote PP table calls using concrete argument types"));
+
+static llvm::cl::opt<bool> PPForwardTags(
+    "pp-forward-tags", llvm::cl::Hidden, llvm::cl::init(true),
+    llvm::cl::desc("Forward proven stored values to PP dispatch tag loads"));
 
 static const char AnnotationSection[] = "llvm.metadata";
 
@@ -1035,9 +1044,55 @@ static bool isStackProtectorOn(const LangOptions &LangOpts,
   return LangOpts.getStackProtector() == Mode;
 }
 
+// Only forward stores, not load CSE: replacing another load would also require
+// merging its alias metadata. BasicAA must prove intervening writes harmless.
+static void forwardPPTagLoads(llvm::Function &F) {
+  SmallVector<llvm::LoadInst *, 8> Loads;
+  for (auto &I : llvm::instructions(F))
+    if (auto *LI = dyn_cast<llvm::LoadInst>(&I))
+      if (LI->getMetadata("pp.dispatch.tag"))
+        Loads.push_back(LI);
+  if (Loads.empty())
+    return;
+
+  llvm::TargetLibraryInfoImpl TLII(llvm::Triple(F.getParent()->getTargetTriple()));
+  llvm::TargetLibraryInfo TLI(TLII);
+  llvm::AssumptionCache AC(F);
+  llvm::BasicAAResult BasicAA(F.getDataLayout(), F, TLI, AC);
+  llvm::AAResults AA(TLI);
+  AA.addAAResult(BasicAA);
+  for (auto *LI : Loads) {
+    // Queries are not reused across IR mutations.
+    llvm::BatchAAResults BatchAA(AA);
+    auto *BB = LI->getParent();
+    auto Scan = LI->getIterator();
+    llvm::SmallPtrSet<llvm::BasicBlock *, 8> Visited;
+    unsigned Budget = 256;
+    while (Budget && Visited.insert(BB).second) {
+      bool IsLoadCSE = false;
+      unsigned Scanned = 0;
+      auto *Value = llvm::FindAvailableLoadedValue(
+          LI, BB, Scan, Budget, &BatchAA, &IsLoadCSE, &Scanned);
+      Budget -= std::min(Budget, Scanned);
+      if (Value) {
+        if (!IsLoadCSE && Value->getType() == LI->getType()) {
+          LI->replaceAllUsesWith(Value);
+          LI->eraseFromParent();
+        }
+        break;
+      }
+      // No PHI construction: only continue along an unambiguous predecessor.
+      if (Scan != BB->begin() || !(BB = BB->getSinglePredecessor()))
+        break;
+      Scan = BB->end();
+    }
+  }
+}
+
 // Keep the original table lookup as the source of truth. Only a matching
 // runtime target takes the direct path; static pointer types do not prove tags.
 static void promotePPDispatchCalls(llvm::Module &M) {
+  llvm::SmallPtrSet<llvm::Function *, 8> ForwardTagsIn;
   SmallVector<std::pair<llvm::CallBase *, llvm::Function *>, 8> Calls;
   for (auto &F : M) {
     for (auto &I : llvm::instructions(F)) {
@@ -1050,7 +1105,8 @@ static void promotePPDispatchCalls(llvm::Module &M) {
       auto *Name = cast<llvm::MDString>(MD->getOperand(0));
       auto *Candidate = M.getFunction(Name->getString());
       CB->setMetadata("pp.call.candidate", nullptr);
-      if (PPGuardedDispatch && Candidate && !Candidate->isDeclaration() &&
+      if ((PPForwardTags || (PPGuardedDispatch && Candidate &&
+                             !Candidate->isDeclaration())) &&
           !F.hasOptNone())
         Calls.emplace_back(CB, Candidate);
     }
@@ -1076,13 +1132,21 @@ static void promotePPDispatchCalls(llvm::Module &M) {
         TableCall = Call;
       }
     }
-    if (!TableCall || TableCall->getCallingConv() != Candidate->getCallingConv() ||
-        !llvm::isLegalToPromote(*TableCall, Candidate))
+    bool Promote = PPGuardedDispatch && Candidate &&
+                   !Candidate->isDeclaration() && TableCall &&
+                   TableCall->getCallingConv() == Candidate->getCallingConv() &&
+                   llvm::isLegalToPromote(*TableCall, Candidate);
+    if (!TableCall)
       continue;
 
     llvm::DebugLoc CallLoc = CB->getDebugLoc();
+    auto *Caller = CB->getFunction();
     llvm::InlineFunctionInfo IFI;
     if (!llvm::InlineFunction(*CB, IFI).isSuccess())
+      continue;
+    if (PPForwardTags)
+      ForwardTagsIn.insert(Caller);
+    if (!Promote)
       continue;
     for (auto *Call : IFI.InlinedCallSites) {
       if (Call->isIndirectCall()) {
@@ -1095,6 +1159,8 @@ static void promotePPDispatchCalls(llvm::Module &M) {
       }
     }
   }
+  for (auto *F : ForwardTagsIn)
+    forwardPPTagLoads(*F);
 }
 
 void CodeGenModule::Release() {
@@ -7273,7 +7339,8 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     auto *HeadRecTy = getTypes().ConvertTypeForMem(HeadQTy);
 
     auto *TagElem = llvm::GetElementPtrInst::CreateInBounds(
-        HeadRecTy, HeadElem, IdxsTagField, "pp_spec_type", IPoint);
+        HeadRecTy, HeadElem->stripPointerCasts(), IdxsTagField, "pp_spec_type",
+        IPoint);
 
     StringRef tagStructName = NameOfVariable;
 
