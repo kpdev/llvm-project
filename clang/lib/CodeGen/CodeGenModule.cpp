@@ -75,6 +75,7 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/TargetParser/X86TargetParser.h"
 #include "llvm/Transforms/Utils/BuildLibCalls.h"
+#include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include <optional>
 #include <set>
@@ -85,6 +86,10 @@ using namespace CodeGen;
 static llvm::cl::opt<bool> LimitedCoverage(
     "limited-coverage-experimental", llvm::cl::Hidden,
     llvm::cl::desc("Emit limited coverage mapping information (experimental)"));
+
+static llvm::cl::opt<bool> PPGuardedDispatch(
+    "pp-guarded-dispatch", llvm::cl::Hidden, llvm::cl::init(true),
+    llvm::cl::desc("Promote PP table calls using concrete argument types"));
 
 static const char AnnotationSection[] = "llvm.metadata";
 
@@ -1030,6 +1035,68 @@ static bool isStackProtectorOn(const LangOptions &LangOpts,
   return LangOpts.getStackProtector() == Mode;
 }
 
+// Keep the original table lookup as the source of truth. Only a matching
+// runtime target takes the direct path; static pointer types do not prove tags.
+static void promotePPDispatchCalls(llvm::Module &M) {
+  SmallVector<std::pair<llvm::CallBase *, llvm::Function *>, 8> Calls;
+  for (auto &F : M) {
+    for (auto &I : llvm::instructions(F)) {
+      auto *CB = dyn_cast<llvm::CallBase>(&I);
+      if (!CB)
+        continue;
+      auto *MD = CB->getMetadata("pp.call.candidate");
+      if (!MD)
+        continue;
+      auto *Name = cast<llvm::MDString>(MD->getOperand(0));
+      auto *Candidate = M.getFunction(Name->getString());
+      CB->setMetadata("pp.call.candidate", nullptr);
+      if (PPGuardedDispatch && Candidate && !Candidate->isDeclaration() &&
+          !F.hasOptNone())
+        Calls.emplace_back(CB, Candidate);
+    }
+  }
+
+  for (auto [CB, Candidate] : Calls) {
+    auto *Dispatcher = CB->getCalledFunction();
+    if (!Dispatcher || Dispatcher->isDeclaration() ||
+        Dispatcher->hasFnAttribute(llvm::Attribute::NoInline) ||
+        CB->isNoInline() || CB->isMustTailCall())
+      continue;
+
+    // Generated dispatchers contain exactly one indirect call. Check legality
+    // before inlining, so unsupported signatures leave the call unchanged.
+    llvm::CallBase *TableCall = nullptr;
+    for (auto &I : llvm::instructions(Dispatcher)) {
+      auto *Call = dyn_cast<llvm::CallBase>(&I);
+      if (Call && Call->isIndirectCall()) {
+        if (TableCall) {
+          TableCall = nullptr;
+          break;
+        }
+        TableCall = Call;
+      }
+    }
+    if (!TableCall || TableCall->getCallingConv() != Candidate->getCallingConv() ||
+        !llvm::isLegalToPromote(*TableCall, Candidate))
+      continue;
+
+    llvm::DebugLoc CallLoc = CB->getDebugLoc();
+    llvm::InlineFunctionInfo IFI;
+    if (!llvm::InlineFunction(*CB, IFI).isSuccess())
+      continue;
+    for (auto *Call : IFI.InlinedCallSites) {
+      if (Call->isIndirectCall()) {
+        if (!Call->getDebugLoc())
+          Call->setDebugLoc(CallLoc);
+        // LLVM preserves call attributes, return values and debug locations.
+        // No profile evidence exists for this guess: do not invent weights.
+        llvm::promoteCallWithIfThenElse(*Call, Candidate);
+        break;
+      }
+    }
+  }
+}
+
 void CodeGenModule::Release() {
   Module *Primary = getContext().getCurrentNamedModule();
   if (CXX20ModuleInits && Primary && !Primary->isHeaderLikeModule())
@@ -1040,6 +1107,7 @@ void CodeGenModule::Release() {
   EmitVTablesOpportunistically();
   applyGlobalValReplacements();
   applyReplacements();
+  promotePPDispatchCalls(getModule());
   emitMultiVersionFunctions();
 
   if (Context.getLangOpts().IncrementalExtensions &&
@@ -6602,8 +6670,16 @@ void CodeGenModule::PPExtInitStackAllocatedVars(llvm::Function *F) {
     if (PPExtGetStructType(RecordTy) == PPStructType::Default)
       continue;
 
-    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst,
-                                  ++Inst.getIterator());
+    // Stores before lifetime.start are dead: optimizers may remove them.
+    auto InsertPt = std::next(Inst.getIterator());
+    for (auto *User : AInst->users()) {
+      auto *II = dyn_cast<llvm::IntrinsicInst>(User);
+      if (II && II->getIntrinsicID() == llvm::Intrinsic::lifetime_start) {
+        InsertPt = std::next(II->getIterator());
+        break;
+      }
+    }
+    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst, InsertPt);
   }
 }
 
@@ -6870,6 +6946,10 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
     adjustPPLinkage(FSpec);
 
     if (FSpec->empty()) {
+      // A helper may have been referenced before its generated definition.
+      // Its call-site declaration metadata is not a definition subprogram.
+      if (auto *SP = FSpec->getSubprogram(); SP && !SP->isDefinition())
+        FSpec->setSubprogram(nullptr);
       auto [Kind, TypeNameExtracted] = DemanglePPSpecFunction(FSpec->getName());
 
       // PP-EXT TODO: Refactor
@@ -7295,22 +7375,9 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
   auto Gens = FD->getRecordDeclsGenArgsForPPMM();
   assert(!Gens.ParamsList.empty());
 
-  llvm::AttributeList PAL;
-  {
-    // Add attributes to parameters
-    llvm::AttrBuilder Attrs(getLLVMContext());
-    Attrs.addAttribute(llvm::Attribute::NoUndef);
-    Attrs.addStackAlignmentAttr(llvm::MaybeAlign(0));
-    SmallVector<llvm::AttributeSet, 4> ArgAttrs(1);
-    ArgAttrs[0] = ArgAttrs[0].addAttributes(
-        getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), Attrs));
-    llvm::AttrBuilder FuncAttrs(getLLVMContext());
-    llvm::AttrBuilder RetAttrs(getLLVMContext());
-    PAL = llvm::AttributeList::get(getLLVMContext(),
-                                   F->getAttributes().getFnAttrs(),
-                                   F->getAttributes().getRetAttrs(), ArgAttrs);
-    F->setAttributes(PAL);
-  }
+  // Preserve ABI attributes (notably sret, byval and extension attributes)
+  // on the dispatcher and on the forwarded call.
+  llvm::AttributeList PAL = F->getAttributes();
 
   auto FName = F->getName();
   auto FnTy = F->getFunctionType();

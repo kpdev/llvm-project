@@ -33,6 +33,7 @@
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/CodeGenOptions.h"
 #include "clang/Basic/Module.h"
+#include "clang/Basic/PPIdentifier.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -6494,6 +6495,34 @@ RValue CodeGenFunction::EmitCall(QualType CalleeType,
       DI->EmitFuncDeclForCallSite(LocalCallOrInvoke,
                                   DI->getFunctionType(CalleeDecl, ResTy, Args),
                                   CalleeDecl);
+    }
+  }
+
+  // A concrete source type is only a candidate: init_spec can change the
+  // object's runtime tag. Resolve and guard the actual table target after all
+  // definitions (including handlers below this call) have been emitted.
+  if (LocalCallOrInvoke && CGM.getCodeGenOpts().OptimizationLevel > 0) {
+    const auto *FD = E->getDirectCallee();
+    if (FD && FD->getIdentifier() && IsPPMMIdentifier(FD->getName()) &&
+        !FD->getRecordDeclsGenArgsForPPMM().IsSpecialization) {
+      unsigned Arity = DemanglePPMM(FD->getName()).second;
+      SmallVector<PPSpecArg, 4> Specs;
+      for (unsigned I = 0; I != Arity; ++I) {
+        QualType Type = E->getArg(I)->IgnoreParenImpCasts()->getType();
+        if (!Type->isPointerType())
+          break;
+        const auto *RD = Type->getPointeeType()->getAsRecordDecl();
+        if (!RD || !IsPPStructSpecialization(RD->getName()))
+          break;
+        Specs.push_back({RD->getName(), false});
+      }
+      if (Specs.size() == Arity) {
+        auto Name = ManglePPMMSpecialization(FD->getName(), Specs);
+        LocalCallOrInvoke->setMetadata(
+            "pp.call.candidate",
+            llvm::MDNode::get(getLLVMContext(),
+                              llvm::MDString::get(getLLVMContext(), Name)));
+      }
     }
   }
   if (CallOrInvoke)

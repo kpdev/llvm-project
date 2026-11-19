@@ -4814,7 +4814,9 @@ void CGDebugInfo::EmitFuncDeclForCallSite(llvm::CallBase *CallOrInvoke,
   auto *Func = CallOrInvoke->getCalledFunction();
   if (!Func)
     return;
-  if (Func->getSubprogram())
+  // Compiler-generated definitions can intentionally have no subprogram.
+  // A declaration DISubprogram must not be attached to such a definition.
+  if (Func->getSubprogram() || !Func->isDeclaration())
     return;
 
   // Do not emit a declaration subprogram for a function with nodebug
