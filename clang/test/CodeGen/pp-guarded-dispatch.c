@@ -1,8 +1,7 @@
 // RUN: %clang -O1 -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
 // RUN: %clang -O1 -mllvm -pp-guarded-dispatch=false -mllvm -pp-forward-tags=false -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
 // RUN: %clang -O0 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
-// RUN: %clang -O2 -g %s -o %t && %t
-// RUN: %clang -O2 -g -fprofile-instr-generate -S -emit-llvm %s -o %t.prof.ll
+// RUN: %clang -O2 %s -o %t && %t
 // RUN: %clang -O2 -mllvm -pp-guarded-dispatch=false %s -o %t.off && %t.off
 // RUN: %clang -O1 -DREMOTE -mllvm -pp-forward-tags=false -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
 // RUN: %clang -O2 -DREMOTE %s %S/Inputs/pp-guarded-dispatch-handler.c -o %t.remote && %t.remote

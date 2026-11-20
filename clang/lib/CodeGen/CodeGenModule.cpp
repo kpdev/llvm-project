@@ -7012,10 +7012,6 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
     adjustPPLinkage(FSpec);
 
     if (FSpec->empty()) {
-      // A helper may have been referenced before its generated definition.
-      // Its call-site declaration metadata is not a definition subprogram.
-      if (auto *SP = FSpec->getSubprogram(); SP && !SP->isDefinition())
-        FSpec->setSubprogram(nullptr);
       auto [Kind, TypeNameExtracted] = DemanglePPSpecFunction(FSpec->getName());
 
       // PP-EXT TODO: Refactor
@@ -7312,8 +7308,13 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     auto *Number1 = llvm::ConstantInt::get(getLLVMContext(), Apint1);
     llvm::Value *IdxsHead[] = {Number0, Number0};
     llvm::Value *IdxsTail[] = {Number0, Number1};
-    auto *HeadElem = llvm::GetElementPtrInst::CreateInBounds(
-        GenRecTy, PtrToObjForGEP, IdxsHead, "pp_head", IPoint);
+    bool CanonicalizeTag =
+        PPForwardTags && getCodeGenOpts().OptimizationLevel > 0;
+    llvm::Value *HeadElem =
+        CanonicalizeTag
+            ? PtrToObjForGEP->stripPointerCasts()
+            : llvm::GetElementPtrInst::CreateInBounds(
+                  GenRecTy, PtrToObjForGEP, IdxsHead, "pp_head", IPoint);
     assert(!RecordTy->fields().empty());
     auto firstField = *RecordTy->field_begin();
     auto HeadRecordTy = RecordTy->field_begin()->getType()->getAsRecordDecl();
@@ -7339,8 +7340,7 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     auto *HeadRecTy = getTypes().ConvertTypeForMem(HeadQTy);
 
     auto *TagElem = llvm::GetElementPtrInst::CreateInBounds(
-        HeadRecTy, HeadElem->stripPointerCasts(), IdxsTagField, "pp_spec_type",
-        IPoint);
+        HeadRecTy, HeadElem, IdxsTagField, "pp_spec_type", IPoint);
 
     StringRef tagStructName = NameOfVariable;
 
