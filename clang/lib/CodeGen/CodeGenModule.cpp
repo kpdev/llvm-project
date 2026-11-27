@@ -52,10 +52,6 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
-#include "llvm/Analysis/AliasAnalysis.h"
-#include "llvm/Analysis/AssumptionCache.h"
-#include "llvm/Analysis/BasicAliasAnalysis.h"
-#include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/IR/AttributeMask.h"
@@ -80,7 +76,6 @@
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/TargetParser/X86TargetParser.h"
 #include "llvm/Transforms/Utils/BuildLibCalls.h"
-#include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include <optional>
 #include <set>
@@ -91,14 +86,6 @@ using namespace CodeGen;
 static llvm::cl::opt<bool> LimitedCoverage(
     "limited-coverage-experimental", llvm::cl::Hidden,
     llvm::cl::desc("Emit limited coverage mapping information (experimental)"));
-
-static llvm::cl::opt<bool> PPGuardedDispatch(
-    "pp-guarded-dispatch", llvm::cl::Hidden, llvm::cl::init(true),
-    llvm::cl::desc("Promote PP table calls using concrete argument types"));
-
-static llvm::cl::opt<bool> PPForwardTags(
-    "pp-forward-tags", llvm::cl::Hidden, llvm::cl::init(true),
-    llvm::cl::desc("Forward proven stored values to PP dispatch tag loads"));
 
 static const char AnnotationSection[] = "llvm.metadata";
 
@@ -1044,125 +1031,6 @@ static bool isStackProtectorOn(const LangOptions &LangOpts,
   return LangOpts.getStackProtector() == Mode;
 }
 
-// Only forward stores, not load CSE: replacing another load would also require
-// merging its alias metadata. BasicAA must prove intervening writes harmless.
-static void forwardPPTagLoads(llvm::Function &F) {
-  SmallVector<llvm::LoadInst *, 8> Loads;
-  for (auto &I : llvm::instructions(F))
-    if (auto *LI = dyn_cast<llvm::LoadInst>(&I))
-      if (LI->getMetadata("pp.dispatch.tag"))
-        Loads.push_back(LI);
-  if (Loads.empty())
-    return;
-
-  llvm::TargetLibraryInfoImpl TLII(llvm::Triple(F.getParent()->getTargetTriple()));
-  llvm::TargetLibraryInfo TLI(TLII);
-  llvm::AssumptionCache AC(F);
-  llvm::BasicAAResult BasicAA(F.getDataLayout(), F, TLI, AC);
-  llvm::AAResults AA(TLI);
-  AA.addAAResult(BasicAA);
-  for (auto *LI : Loads) {
-    // Queries are not reused across IR mutations.
-    llvm::BatchAAResults BatchAA(AA);
-    auto *BB = LI->getParent();
-    auto Scan = LI->getIterator();
-    llvm::SmallPtrSet<llvm::BasicBlock *, 8> Visited;
-    unsigned Budget = 256;
-    while (Budget && Visited.insert(BB).second) {
-      bool IsLoadCSE = false;
-      unsigned Scanned = 0;
-      auto *Value = llvm::FindAvailableLoadedValue(
-          LI, BB, Scan, Budget, &BatchAA, &IsLoadCSE, &Scanned);
-      Budget -= std::min(Budget, Scanned);
-      if (Value) {
-        if (!IsLoadCSE && Value->getType() == LI->getType()) {
-          LI->replaceAllUsesWith(Value);
-          LI->eraseFromParent();
-        }
-        break;
-      }
-      // No PHI construction: only continue along an unambiguous predecessor.
-      if (Scan != BB->begin() || !(BB = BB->getSinglePredecessor()))
-        break;
-      Scan = BB->end();
-    }
-  }
-}
-
-// Keep the original table lookup as the source of truth. Only a matching
-// runtime target takes the direct path; static pointer types do not prove tags.
-static void promotePPDispatchCalls(llvm::Module &M) {
-  llvm::SmallPtrSet<llvm::Function *, 8> ForwardTagsIn;
-  SmallVector<std::pair<llvm::CallBase *, llvm::Function *>, 8> Calls;
-  for (auto &F : M) {
-    for (auto &I : llvm::instructions(F)) {
-      auto *CB = dyn_cast<llvm::CallBase>(&I);
-      if (!CB)
-        continue;
-      auto *MD = CB->getMetadata("pp.call.candidate");
-      if (!MD)
-        continue;
-      auto *Name = cast<llvm::MDString>(MD->getOperand(0));
-      auto *Candidate = M.getFunction(Name->getString());
-      CB->setMetadata("pp.call.candidate", nullptr);
-      if ((PPForwardTags || (PPGuardedDispatch && Candidate &&
-                             !Candidate->isDeclaration())) &&
-          !F.hasOptNone())
-        Calls.emplace_back(CB, Candidate);
-    }
-  }
-
-  for (auto [CB, Candidate] : Calls) {
-    auto *Dispatcher = CB->getCalledFunction();
-    if (!Dispatcher || Dispatcher->isDeclaration() ||
-        Dispatcher->hasFnAttribute(llvm::Attribute::NoInline) ||
-        CB->isNoInline() || CB->isMustTailCall())
-      continue;
-
-    // Generated dispatchers contain exactly one indirect call. Check legality
-    // before inlining, so unsupported signatures leave the call unchanged.
-    llvm::CallBase *TableCall = nullptr;
-    for (auto &I : llvm::instructions(Dispatcher)) {
-      auto *Call = dyn_cast<llvm::CallBase>(&I);
-      if (Call && Call->isIndirectCall()) {
-        if (TableCall) {
-          TableCall = nullptr;
-          break;
-        }
-        TableCall = Call;
-      }
-    }
-    bool Promote = PPGuardedDispatch && Candidate &&
-                   !Candidate->isDeclaration() && TableCall &&
-                   TableCall->getCallingConv() == Candidate->getCallingConv() &&
-                   llvm::isLegalToPromote(*TableCall, Candidate);
-    if (!TableCall)
-      continue;
-
-    llvm::DebugLoc CallLoc = CB->getDebugLoc();
-    auto *Caller = CB->getFunction();
-    llvm::InlineFunctionInfo IFI;
-    if (!llvm::InlineFunction(*CB, IFI).isSuccess())
-      continue;
-    if (PPForwardTags)
-      ForwardTagsIn.insert(Caller);
-    if (!Promote)
-      continue;
-    for (auto *Call : IFI.InlinedCallSites) {
-      if (Call->isIndirectCall()) {
-        if (!Call->getDebugLoc())
-          Call->setDebugLoc(CallLoc);
-        // LLVM preserves call attributes, return values and debug locations.
-        // No profile evidence exists for this guess: do not invent weights.
-        llvm::promoteCallWithIfThenElse(*Call, Candidate);
-        break;
-      }
-    }
-  }
-  for (auto *F : ForwardTagsIn)
-    forwardPPTagLoads(*F);
-}
-
 void CodeGenModule::Release() {
   Module *Primary = getContext().getCurrentNamedModule();
   if (CXX20ModuleInits && Primary && !Primary->isHeaderLikeModule())
@@ -1173,7 +1041,6 @@ void CodeGenModule::Release() {
   EmitVTablesOpportunistically();
   applyGlobalValReplacements();
   applyReplacements();
-  promotePPDispatchCalls(getModule());
   emitMultiVersionFunctions();
 
   if (Context.getLangOpts().IncrementalExtensions &&
@@ -6994,9 +6861,14 @@ CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
     llvm::Value *tagIdxs[] = {
         llvm::ConstantInt::get(Int32Ty, 0),
         llvm::ConstantInt::get(Int32Ty, genParam.IdxOfTypeTag)};
+    // A memory-returned aggregate precedes the source parameters in the ABI.
+    unsigned argOffset = F->hasParamAttribute(0, llvm::Attribute::StructRet);
     auto *tagPtr = llvm::GetElementPtrInst::CreateInBounds(
-        genRecTy, F->getArg(genParam.ParamIdx), tagIdxs, "", BB);
+        genRecTy, F->getArg(genParam.ParamIdx + argOffset), tagIdxs, "", BB);
     auto *tag = new llvm::LoadInst(IntTy, tagPtr, "", BB);
+    if (getCodeGenOpts().OptimizationLevel > 0)
+      tag->setMetadata("pp.dispatch.tag",
+                       llvm::MDNode::get(getLLVMContext(), {}));
     auto *tag64 = new llvm::ZExtInst(tag, Int64Ty, "", BB);
 
     auto *scaled = llvm::BinaryOperator::CreateMul(index, count, "", BB);
@@ -7308,13 +7180,8 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     auto *Number1 = llvm::ConstantInt::get(getLLVMContext(), Apint1);
     llvm::Value *IdxsHead[] = {Number0, Number0};
     llvm::Value *IdxsTail[] = {Number0, Number1};
-    bool CanonicalizeTag =
-        PPForwardTags && getCodeGenOpts().OptimizationLevel > 0;
-    llvm::Value *HeadElem =
-        CanonicalizeTag
-            ? PtrToObjForGEP->stripPointerCasts()
-            : llvm::GetElementPtrInst::CreateInBounds(
-                  GenRecTy, PtrToObjForGEP, IdxsHead, "pp_head", IPoint);
+    auto *HeadElem = llvm::GetElementPtrInst::CreateInBounds(
+        GenRecTy, PtrToObjForGEP, IdxsHead, "pp_head", IPoint);
     assert(!RecordTy->fields().empty());
     auto firstField = *RecordTy->field_begin();
     auto HeadRecordTy = RecordTy->field_begin()->getType()->getAsRecordDecl();

@@ -1,10 +1,9 @@
-// RUN: %clang -O1 -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=IR
-// RUN: %clang -O1 -mllvm -pp-guarded-dispatch=false -mllvm -pp-forward-tags=false -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
-// RUN: %clang -O0 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
-// RUN: %clang -O2 %s -o %t && %t
-// RUN: %clang -O2 -mllvm -pp-guarded-dispatch=false %s -o %t.off && %t.off
-// RUN: %clang -O1 -DREMOTE -mllvm -pp-forward-tags=false -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=OFF
-// RUN: %clang -O2 -DREMOTE %s %S/Inputs/pp-guarded-dispatch-handler.c -o %t.remote && %t.remote
+// RUN: %clang -O1 -Xclang -disable-llvm-passes -S -emit-llvm %s -o - | FileCheck %s --check-prefix=RAW
+// RUN: %clang -O1 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=PIPELINE
+// RUN: %clang -O0 -S -emit-llvm %s -o - | FileCheck %s --check-prefix=O0
+// RUN: %clang -O2 -fuse-ld=lld -no-pie %s -o %t && %t
+// RUN: %clang -O2 -fuse-ld=lld -no-pie -mllvm -pp-guarded-dispatch=false -mllvm -pp-forward-tags=false %s -o %t.off && %t.off
+// RUN: %clang -O2 -fuse-ld=lld -no-pie -DREMOTE %s %S/Inputs/pp-guarded-dispatch-handler.c -o %t.remote && %t.remote
 
 #include <stdlib.h>
 
@@ -26,26 +25,29 @@ static Family.first *next(Family.first *p) {
   return p;
 }
 
-// The handler is defined below this call: codegen must defer resolution.
-// IR-LABEL: define{{.*}} i32 @known(
-// IR: icmp eq ptr {{.*}}, @__pp_mm_2_Compute__pp_struct_Family__first__pp_struct_Family__second__pp_spec
-// IR: call i32 @__pp_mm_2_Compute__pp_struct_Family__first__pp_struct_Family__second__pp_spec(
-// IR: call i32 %{{.*}}(
-// OFF-LABEL: define{{.*}} i32 @known(
-// OFF: call i32 @__pp_mm_2_Compute(
+// CodeGen only emits the candidate; the LLVM pipeline promotes the call.
+// RAW-LABEL: define{{.*}} i32 @known(
+// RAW: call i32 @__pp_mm_2_Compute({{.*}}!pp.call.candidate ![[CANDIDATE:[0-9]+]]
+// PIPELINE-LABEL: define{{.*}} i32 @known(
+// PIPELINE: icmp eq ptr {{.*}}, @__pp_mm_2_Compute__pp_struct_Family__first__pp_struct_Family__second__pp_spec
+// O0-LABEL: define{{.*}} i32 @known(
+// O0-NOT: !pp.call.candidate
+// O0: call i32 @__pp_mm_2_Compute(
+// O0-NOT: !pp.call.candidate
 int known(Family.first *a, Family.second *b, int extra) {
   return Compute<next(a), b>(extra);
 }
 
-// Unknown coordinates must retain the general dispatcher.
-// IR-LABEL: define{{.*}} i32 @unknown(
-// IR: call i32 @__pp_mm_2_Compute(
+// Generic arguments do not acquire a speculative candidate.
+// RAW-LABEL: define{{.*}} i32 @unknown(
+// RAW-NOT: !pp.call.candidate
+// RAW: call i32 @__pp_mm_2_Compute(
+// RAW-NOT: !pp.call.candidate
 int unknown(Family *a, Family *b) { return Compute<a, b>(9); }
 
-// A statement-level noinline must keep the dispatcher call boundary.
-// IR-LABEL: define{{.*}} i32 @keep_call(
-// IR-NOT: icmp eq ptr
-// IR: call i32 @__pp_mm_2_Compute(
+// Preserve the source statement's noinline attribute for the LLVM pass.
+// RAW-LABEL: define{{.*}} i32 @keep_call(
+// RAW: call i32 @__pp_mm_2_Compute({{.*}} #[[NOINLINE:[0-9]+]], !pp.call.candidate
 int keep_call(Family.first *a, Family.second *b) {
   [[clang::noinline]] return Compute<a, b>(1);
 }
@@ -99,3 +101,6 @@ int main(void) {
     abort();
   return 0;
 }
+
+// RAW: attributes #[[NOINLINE]] = { noinline }
+// RAW: ![[CANDIDATE]] = !{!"__pp_mm_2_Compute__pp_struct_Family__first__pp_struct_Family__second__pp_spec"}

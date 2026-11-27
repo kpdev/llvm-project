@@ -6498,9 +6498,9 @@ RValue CodeGenFunction::EmitCall(QualType CalleeType,
     }
   }
 
-  // A concrete source type is only a candidate: init_spec can change the
-  // object's runtime tag. Resolve and guard the actual table target after all
-  // definitions (including handlers below this call) have been emitted.
+  // Preserve the source-type candidate for the LLVM PP dispatch pass. This is
+  // only a hint: init_spec can change the object's runtime tag. The pass runs
+  // after definitions, including handlers below this call, have been emitted.
   if (LocalCallOrInvoke && CGM.getCodeGenOpts().OptimizationLevel > 0) {
     const auto *FD = E->getDirectCallee();
     if (FD && FD->getIdentifier() && IsPPMMIdentifier(FD->getName()) &&
