@@ -31,24 +31,36 @@ namespace clang {
 //===----------------------------------------------------------------------===//
 
 inline constexpr llvm::StringLiteral kPPMMIdentifierPrefix = "__pp_mm_";
-inline constexpr llvm::StringLiteral kPPMMArrayIdentifierPrefix =
-    "__pp_mminitarr_";
 inline constexpr llvm::StringLiteral kPPStructIdentifierPrefix = "__pp_struct_";
-inline constexpr llvm::StringLiteral kPPTagIdentifierPrefix = "__pp_tag_";
-inline constexpr llvm::StringLiteral kPPTagsIdentifierPrefix = "__pp_tags_";
-inline constexpr llvm::StringLiteral kPPIncTagsIdentifierPrefix =
-    "__pp_inc_tags_";
 inline constexpr llvm::StringLiteral kPPGvInitPrefix = "__pp_gvinit__";
 inline constexpr llvm::StringLiteral kPPDefaultPrefix = "__pp_default";
-inline constexpr llvm::StringLiteral kPPRecordPrefix = "__pp_record";
-inline constexpr llvm::StringLiteral kPPRecordCSPrefix = "__pp_record_cs_";
-inline constexpr llvm::StringLiteral kPPInitPrefix = "__pp_init_";
-inline constexpr llvm::StringLiteral kPPInitCSArrPrefix = "__pp_init_cs_arr_";
-inline constexpr llvm::StringLiteral kPPCSArrPrefix = "__pp_cs_arr_";
-inline constexpr llvm::StringLiteral kPPAllocPrefix = "__pp_alloc";
 inline constexpr llvm::StringLiteral kPPGeneralPrefix = "__pp_";
 inline constexpr llvm::StringLiteral kPPSpecSuffix = "__pp_spec";
 inline constexpr llvm::StringLiteral kPPPtrSuffix = "_pp_ptr";
+
+//===----------------------------------------------------------------------===//
+// Linker-visible sections
+//===----------------------------------------------------------------------===//
+
+// Section names must be valid C identifiers (no dots), otherwise the linker
+// does not generate __start_<name> / __stop_<name>.
+inline constexpr llvm::StringLiteral kPPSpecsSectionPrefix = "pp_specs_";
+inline constexpr llvm::StringLiteral kPPImplSectionPrefix = "pp_impl_";
+inline constexpr llvm::StringLiteral kPPDescSectionPrefix = "pp_desc_";
+
+inline constexpr llvm::StringLiteral kPPMarkerPrefix = "__pp_marker_";
+inline constexpr llvm::StringLiteral kPPImplRecordPrefix = "__pp_impl_";
+inline constexpr llvm::StringLiteral kPPDescRecordPrefix = "__pp_desc_";
+
+inline constexpr llvm::StringLiteral kPPStartSpecsPrefix = "__start_pp_specs_";
+inline constexpr llvm::StringLiteral kPPStopSpecsPrefix = "__stop_pp_specs_";
+inline constexpr llvm::StringLiteral kPPStartTablePrefix = "__start_pp_table_";
+
+// Absolute symbol defined by the linker, its value is the tag
+inline constexpr llvm::StringLiteral kPPTagValuePrefix = "__pp_tagval_";
+
+// Name of the zeroth specialization `Figure.void`
+inline constexpr llvm::StringLiteral kPPVoidSpecName = "void";
 
 //===----------------------------------------------------------------------===//
 // Field names
@@ -108,17 +120,8 @@ inline std::optional<PPSpecFuncKind> GetPPSpecFuncKind(StringRef Name) {
 inline bool IsPPMMIdentifier(StringRef Name) {
   return Name.starts_with(kPPMMIdentifierPrefix);
 }
-inline bool IsPPMMArrayIdentifier(StringRef Name) {
-  return Name.starts_with(kPPMMArrayIdentifierPrefix);
-}
 inline bool IsPPStructIdentifier(StringRef Name) {
   return Name.starts_with(kPPStructIdentifierPrefix);
-}
-inline bool IsPPIncTagsIdentifier(StringRef Name) {
-  return Name.starts_with(kPPIncTagsIdentifierPrefix);
-}
-inline bool IsPPGvInitIdentifier(StringRef Name) {
-  return Name.starts_with(kPPGvInitPrefix);
 }
 inline bool IsPPDefaultHandler(StringRef Name) {
   return Name.starts_with(kPPDefaultPrefix);
@@ -163,12 +166,6 @@ inline std::string ManglePPMM(StringRef Name, unsigned Arity) {
   return std::move(Ss).str();
 }
 
-/// Mangle the init array name for a multimethod given its full MM name.
-/// "__pp_mm_1_zzz" -> "__pp_mminitarr___pp_mm_1_zzz"
-inline std::string ManglePPMMInitArray(StringRef MMName) {
-  return (Twine(kPPMMArrayIdentifierPrefix) + MMName).str();
-}
-
 /// Mangle a PP struct name from a generalization base and optional variant.
 /// Base-only ("Figure") -> "__pp_struct_Figure"
 /// Base + variant ("Figure", "Circle") -> "__pp_struct_Figure__Circle"
@@ -190,48 +187,62 @@ inline std::string ManglePPStruct(StringRef Base, StringRef Variant = "",
   return std::move(Ss).str();
 }
 
-inline std::string ManglePPTag(StringRef StructName) {
-  return (Twine(kPPTagIdentifierPrefix) + StructName).str();
-}
-
-inline std::string ManglePPTags(StringRef GenName) {
-  return (Twine(kPPTagsIdentifierPrefix) + GenName).str();
-}
-
-inline std::string ManglePPIncTags(StringRef GenName) {
-  return (Twine(kPPIncTagsIdentifierPrefix) + GenName).str();
-}
-
 inline std::string ManglePPGvInit(StringRef VarName) {
   return (Twine(kPPGvInitPrefix) + VarName).str();
 }
 
-inline std::string ManglePPCSArr(StringRef Name) {
-  return (Twine(kPPCSArrPrefix) + Name).str();
+/// "Figure" -> "pp_specs_Figure"
+inline std::string ManglePPSpecsSection(StringRef GenName) {
+  return (Twine(kPPSpecsSectionPrefix) + GenName).str();
 }
 
-inline std::string ManglePPInitCSArr(StringRef GenName) {
-  return (Twine(kPPInitCSArrPrefix) + GenName).str();
+/// "PrintFigure" -> "pp_impl_PrintFigure"
+inline std::string ManglePPImplSection(StringRef FnName) {
+  return (Twine(kPPImplSectionPrefix) + FnName).str();
 }
 
-inline std::string ManglePPInit(StringRef Name) {
-  return (Twine(kPPInitPrefix) + Name).str();
+/// "PrintFigure" -> "pp_desc_PrintFigure"
+inline std::string ManglePPDescSection(StringRef FnName) {
+  return (Twine(kPPDescSectionPrefix) + FnName).str();
 }
 
-inline std::string ManglePPAlloc(StringRef Name) {
-  return (Twine(kPPAllocPrefix) + Name).str();
+/// "__pp_struct_Figure__rect" -> "__pp_marker___pp_struct_Figure__rect"
+inline std::string ManglePPMarker(StringRef SpecStructName) {
+  return (Twine(kPPMarkerPrefix) + SpecStructName).str();
+}
+
+/// Handler record in pp_impl_<Fn>, named after the handler function.
+inline std::string ManglePPImplRecord(StringRef HandlerName) {
+  return (Twine(kPPImplRecordPrefix) + HandlerName).str();
+}
+
+/// Descriptor record in pp_desc_<Fn>, named after the multimethod.
+inline std::string ManglePPDescRecord(StringRef MMName) {
+  return (Twine(kPPDescRecordPrefix) + MMName).str();
+}
+
+/// "Figure" -> "__start_pp_specs_Figure"
+inline std::string ManglePPStartSpecs(StringRef GenName) {
+  return (Twine(kPPStartSpecsPrefix) + GenName).str();
+}
+
+/// "Figure" -> "__stop_pp_specs_Figure"
+inline std::string ManglePPStopSpecs(StringRef GenName) {
+  return (Twine(kPPStopSpecsPrefix) + GenName).str();
+}
+
+/// "PrintFigure" -> "__start_pp_table_PrintFigure"
+inline std::string ManglePPStartTable(StringRef FnName) {
+  return (Twine(kPPStartTablePrefix) + FnName).str();
+}
+
+/// "__pp_struct_Figure__rect" -> "__pp_tagval___pp_struct_Figure__rect"
+inline std::string ManglePPTagValue(StringRef StructName) {
+  return (Twine(kPPTagValuePrefix) + StructName).str();
 }
 
 inline std::string ManglePPDefaultHandler(StringRef FnName) {
   return (Twine(kPPDefaultPrefix) + FnName).str();
-}
-
-inline std::string ManglePPRecord(StringRef FnName) {
-  return (Twine(kPPRecordPrefix) + FnName).str();
-}
-
-inline std::string ManglePPRecordCS(StringRef SpecName) {
-  return (Twine(kPPRecordCSPrefix) + SpecName).str();
 }
 
 /// Mangle a spec function name with a struct suffix.
@@ -328,21 +339,6 @@ DemanglePPStructSpecialization(StringRef Mangled) {
   StringRef Body = DemanglePPStruct(Mangled);
   auto Pos = Body.find("__");
   return {Body.substr(0, Pos), Body.substr(Pos + 2)};
-}
-
-inline StringRef DemanglePPTag(StringRef Mangled) {
-  assert(Mangled.starts_with(kPPTagIdentifierPrefix));
-  return Mangled.substr(kPPTagIdentifierPrefix.size());
-}
-
-inline StringRef DemanglePPTags(StringRef Mangled) {
-  assert(Mangled.starts_with(kPPTagsIdentifierPrefix));
-  return Mangled.substr(kPPTagsIdentifierPrefix.size());
-}
-
-inline StringRef DemanglePPIncTags(StringRef Mangled) {
-  assert(IsPPIncTagsIdentifier(Mangled));
-  return Mangled.substr(kPPIncTagsIdentifierPrefix.size());
 }
 
 inline StringRef DemanglePPDefaultHandler(StringRef Mangled) {

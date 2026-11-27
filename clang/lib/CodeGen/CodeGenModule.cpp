@@ -1059,6 +1059,7 @@ void CodeGenModule::Release() {
     if (PGOStats.hasDiagnostics())
       PGOStats.reportDiagnostics(getDiags(), getCodeGenOpts().MainFileName);
   }
+  PPExtEmitGlobalTags();
   llvm::stable_sort(GlobalCtors, [](const Structor &L, const Structor &R) {
     return L.LexOrder < R.LexOrder;
   });
@@ -6447,158 +6448,53 @@ void CodeGenModule::AddPPSpecialization(llvm::Function *F,
         return PPSpecArg{GP.PVD->getType().getBaseTypeIdentifier()->getName(),
                          GP.PVD->PPExtIsIdentGenAsSpec()};
       }));
-  auto initArrName = ManglePPMMInitArray(ManglePPMM(BaseName, Arity));
-  StringRef Nm(initArrName);
-
-  llvm::Function *FRecorder = PPExtCreateMMRecorder(F);
-  FRecorder->setName(ManglePPRecord(F->getName()));
-  FRecorder->deleteBody();
-  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FRecorder);
-
-  CreateCallPrintf(BB, "[PP-EXT] FRecorder start\n");
-
-  auto *DecrIdx64 = PPExtGetIndexForMM(BB, Gens);
-
-  CreateCallPrintf(BB, "[PP-EXT] FRecorder. Will write to index %lld\n",
-                   DecrIdx64);
-
-  auto *FnTy = VoidPtrTy;
-  auto *FnPtrType = VoidPtrTy;
-  auto *InitArrPtr = getModule().getOrInsertGlobal(Nm, FnPtrType);
-  auto *LoadInitArr = new llvm::LoadInst(FnPtrType, InitArrPtr, "", BB);
-  llvm::Value *Idxs[] = {DecrIdx64};
-  auto *Elem =
-      llvm::GetElementPtrInst::CreateInBounds(FnTy, LoadInitArr, Idxs, "", BB);
-  new llvm::StoreInst(F, Elem, BB);
-
-  llvm::ReturnInst::Create(getLLVMContext(), BB);
-  AddGlobalCtor(FRecorder, 103);
+  PPExtEmitImplRecord(F, BaseName, Gens);
 }
 
-void CodeGenModule::PPExtInitCreateSpecArray(StringRef GenName,
-                                             llvm::Module &Parent) {
-  // Create initializer declaration
-  std::vector<llvm::Type *> ArgTypes;
-  auto *ResultType = llvm::Type::getVoidTy(getLLVMContext());
-  llvm::FunctionType *FnTy =
-      llvm::FunctionType::get(ResultType, ArgTypes, false);
-  std::string FName = ManglePPInitCSArr(GenName.str());
-  auto *FnInitCSArr = llvm::Function::Create(
-      FnTy, llvm::GlobalValue::LinkageTypes::WeakAnyLinkage,
-      0, // AddressSpace
-      FName, &Parent);
-
-  // Add body to initializer
-  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FnInitCSArr);
-
-  // Get tags value
-  auto tagsName = ManglePPTags(GenName);
-  auto *GV = getModule().getGlobalVariable(tagsName);
-  auto ASTIntTy = getContext().IntTy;
-  auto ASTLongLongTy = getContext().LongLongTy;
-  auto MyIntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-  auto MyLongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-  auto MyAlignment = getContext().getAlignOfGlobalVarInChars(ASTIntTy, nullptr);
-  auto *LoadGV = new llvm::LoadInst(MyIntTy, GV, Twine(), false,
-                                    MyAlignment.getAsAlign(), BB);
-
-  // Increment
-  llvm::APInt api1(32, 1);
-  auto *OneVal = llvm::ConstantInt::get(getLLVMContext(), api1);
-  auto *IncrementedTags =
-      llvm::BinaryOperator::CreateNSWAdd(LoadGV, OneVal, "", BB);
-
-  // Multiply Tags * sizeof(Ptr)
-  llvm::APInt apint8(64, 8);
-  auto Int8_Number = llvm::ConstantInt::get(getLLVMContext(), apint8);
-  auto *CInstr = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                        IncrementedTags, MyLongLongTy, "", BB);
-  auto MulInstr = llvm::BinaryOperator::Create(
-      llvm::BinaryOperator::BinaryOps::Mul, Int8_Number, CInstr, "", BB);
-
-  // Get Malloc Fn
-  // PP-EXT TODO: Reuse HandlePPExtensionMethods
-  // (use function, which will return ptr to malloc)
-  StringRef MallocName = "malloc";
-  llvm::Function *FnMalloc = getModule().getFunction(MallocName);
-  if (!FnMalloc) {
-    auto *MallocResultType = Int8PtrTy;
-    auto *Arg1Type = Int64Ty;
-    SmallVector<llvm::Type *, 8> ArgTypes(1);
-    ArgTypes[0] = Arg1Type;
-    auto *FTy = llvm::FunctionType::get(MallocResultType, ArgTypes, false);
-    FnMalloc = llvm::Function::Create(FTy, llvm::Function::ExternalLinkage,
-                                      MallocName, &getModule());
-  }
-  llvm::AttrBuilder FuncAttrs(getLLVMContext());
-  llvm::AttrBuilder RetAttrs(getLLVMContext());
-  std::optional<unsigned> NumElemsParam;
-  FuncAttrs.addAllocSizeAttr(0, NumElemsParam);
-  getDefaultFunctionAttributes(MallocName, false, false, FuncAttrs);
-  std::vector<std::string> Features;
-  Features = getTarget().getTargetOpts().Features;
-  FuncAttrs.addAttribute("target-cpu", "x86-64");
-  FuncAttrs.addAttribute("tune-cpu", "generic");
-  llvm::sort(Features);
-  FuncAttrs.addAttribute("target-features", llvm::join(Features, ","));
-  llvm::AttrBuilder Attrs(getLLVMContext());
-  Attrs.addAttribute(llvm::Attribute::NoUndef);
-  Attrs.addStackAlignmentAttr(llvm::MaybeAlign(0));
-  SmallVector<llvm::AttributeSet, 4> ArgAttrs(1);
-  ArgAttrs[0] = ArgAttrs[0].addAttributes(
-      getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), Attrs));
-  llvm::AttributeList PAL;
-  PAL = llvm::AttributeList::get(
-      getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), FuncAttrs),
-      llvm::AttributeSet::get(getLLVMContext(), RetAttrs), ArgAttrs);
-  FnMalloc->setAttributes(PAL);
-  FnMalloc->setCallingConv(static_cast<llvm::CallingConv::ID>(0));
-  FnMalloc->setDSOLocal(false);
-  // -- end of block which should be extracted to separate function
-
-  // Call malloc
-  SmallVector<llvm::OperandBundleDef, 1> BundleListBundleList;
-  SmallVector<llvm::Value *, 16> IRCallArgs(1);
-  IRCallArgs[0] = MulInstr;
-  auto *CI = llvm::CallInst::Create(FnMalloc->getFunctionType(), FnMalloc,
-                                    IRCallArgs, "call_malloc", BB);
-  CI->setAttributes(PAL);
-
-  // Get array
-  auto arrName = ManglePPCSArr(GenName.str());
-  StringRef TmpDbg(arrName);
-  auto *FnPtrType = VoidPtrTy;
-  auto *InitArrPtr = getModule().getGlobalVariable(arrName);
-  if (!InitArrPtr) {
-    InitArrPtr = new llvm::GlobalVariable(
-        getModule(), FnPtrType, false,
-        llvm::GlobalValue::LinkageTypes::LinkOnceODRLinkage, nullptr, arrName);
-    InitArrPtr->setAlignment(llvm::MaybeAlign(8));
-    InitArrPtr->setInitializer(llvm::Constant::getNullValue(FnPtrType));
+void CodeGenModule::PPExtEmitImplRecord(llvm::Function *F, StringRef FnName,
+                                        const FunctionDecl::MMParams &Gens) {
+  // { handler, marker of axis 0, marker of axis 1, ... }
+  SmallVector<llvm::Constant *, 4> fields;
+  fields.push_back(F);
+  for (const auto &genParam : Gens.ParamsList) {
+    fields.push_back(PPExtGetOrCreateSpecMarker(genParam.RD->getName()));
   }
 
-  new llvm::StoreInst(CI, InitArrPtr, BB);
-
-  // auto* LoadInitArr = new llvm::LoadInst(
-  //                           FnPtrType,
-  //                           InitArrPtr, "", BB);
-
-  llvm::ReturnInst::Create(getLLVMContext(), BB);
-  AddGlobalCtor(FnInitCSArr, 102);
+  auto *recordTy = llvm::ArrayType::get(VoidPtrTy, fields.size());
+  // Internal linkage: records of equal handlers from different files must not
+  // be merged, so the linker can report them as a duplicate.
+  auto *record = new llvm::GlobalVariable(
+      getModule(), recordTy, false, llvm::GlobalValue::InternalLinkage,
+      llvm::ConstantArray::get(recordTy, fields),
+      ManglePPImplRecord(F->getName()));
+  record->setAlignment(llvm::MaybeAlign(8));
+  record->setSection(ManglePPImplSection(FnName));
+  addUsedGlobal(record);
 }
 
-llvm::Function *CodeGenModule::PPExtCreateMMRecorder(llvm::Function *BaseF) {
-  std::vector<llvm::Type *> ArgTypes;
+void CodeGenModule::PPExtEmitDescRecord(llvm::Function *F,
+                                        llvm::Function *DefaultHandler,
+                                        const FunctionDecl::MMParams &Gens) {
+  // { default handler, &__start_pp_specs_<Gen> of axis 0, of axis 1, ... }
+  SmallVector<llvm::Constant *, 4> fields;
+  fields.push_back(DefaultHandler);
+  for (const auto &genParam : Gens.ParamsList) {
+    auto *baseRD = genParam.BaseRD ? genParam.BaseRD : genParam.RD;
+    fields.push_back(getModule().getOrInsertGlobal(
+        ManglePPStartSpecs(baseRD->getName()), Int8PtrTy));
+  }
 
-  assert(!BaseF->getFunctionType()->isVarArg() &&
-         "VarArgs wiil be handle later");
-  llvm::FunctionType *FTy =
-      llvm::FunctionType::get(llvm::Type::getVoidTy(getLLVMContext()), ArgTypes,
-                              BaseF->getFunctionType()->isVarArg());
-  auto *Res =
-      llvm::Function::Create(FTy, BaseF->getLinkage(), BaseF->getAddressSpace(),
-                             BaseF->getName(), BaseF->getParent());
-  return Res;
+  auto *recordTy = llvm::ArrayType::get(VoidPtrTy, fields.size());
+  std::string recordName = ManglePPDescRecord(F->getName());
+  // linkonce_odr + comdat: the multimethod may be emitted by several files,
+  // the linker must keep only one descriptor.
+  auto *record = new llvm::GlobalVariable(
+      getModule(), recordTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
+      llvm::ConstantArray::get(recordTy, fields), recordName);
+  record->setAlignment(llvm::MaybeAlign(8));
+  record->setSection(ManglePPDescSection(DemanglePPMM(F->getName()).first));
+  record->setComdat(getModule().getOrInsertComdat(recordName));
+  addUsedGlobal(record);
 }
 
 clang::Type *CodeGenModule::PPExtGetTypeByName(StringRef TypeNameExtracted) {
@@ -6619,9 +6515,6 @@ void CodeGenModule::PPExtInitGenOrSpec(llvm::InsertPosition IPoint,
                                        StringRef Name,
                                        llvm::Value *ParentObject) {
   const bool IsFullGeneralization = IsPPStructIdentifier(Name);
-  auto TagPrefix =
-      IsFullGeneralization ? ManglePPTag(Name.str()) : ManglePPTags(Name.str());
-  auto *GVTag = getModule().getGlobalVariable(TagPrefix);
 
   // Load ptr to tag field
   auto *Ty = PPExtGetTypeByName(Name);
@@ -6658,10 +6551,9 @@ void CodeGenModule::PPExtInitGenOrSpec(llvm::InsertPosition IPoint,
   // Store tag
   auto ASTIntTy = getContext().IntTy;
   auto IntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-  llvm::Value *InitVal =
-      IsFullGeneralization
-          ? (llvm::Value *)new llvm::LoadInst(IntTy, GVTag, "", IPoint)
-          : (llvm::Value *)llvm::Constant::getNullValue(IntTy);
+  llvm::Value *InitVal = IsFullGeneralization
+                             ? PPExtGetTagValue(Name)
+                             : llvm::Constant::getNullValue(IntTy);
   new llvm::StoreInst(InitVal, SpecTypeField, IPoint);
 }
 
@@ -6722,119 +6614,232 @@ void CodeGenModule::PPExtInitGlobVar(llvm::GlobalVariable *GV) {
     return;
   }
 
-  std::string MangledName = ManglePPGvInit(GV->getName());
-  llvm::Function *F = getModule().getFunction(MangledName);
-  if (!F) {
-    auto *ResType = llvm::Type::getVoidTy(getLLVMContext());
-    SmallVector<llvm::Type *, 8> ArgTypes;
-    auto *FTy = llvm::FunctionType::get(ResType, ArgTypes, false);
-    F = llvm::Function::Create(FTy, llvm::Function::ExternalLinkage,
-                               MangledName, &getModule());
-    auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", F);
+  // The initializer is not set yet, tags are put there at the end of the module
+  PPGlobalTagInits.emplace_back(GV->getName().str(), Name.str());
+}
 
-    PPExtInitTypeTagsRecursively(Name, GV, BB);
+// Path of struct/array indices to the element of type Target at Offset
+static bool PPExtFindElementPath(const llvm::DataLayout &DL, llvm::Type *Ty,
+                                 uint64_t Offset, llvm::Type *Target,
+                                 SmallVectorImpl<unsigned> &Path) {
+  while (Offset != 0 || Ty != Target) {
+    if (auto *structTy = dyn_cast<llvm::StructType>(Ty)) {
+      const llvm::StructLayout *layout = DL.getStructLayout(structTy);
+      if (Offset >= layout->getSizeInBytes().getFixedValue()) {
+        return false;
+      }
+      unsigned idx = layout->getElementContainingOffset(Offset);
+      Offset -= layout->getElementOffset(idx).getFixedValue();
+      Path.push_back(idx);
+      Ty = structTy->getElementType(idx);
+    } else if (auto *arrayTy = dyn_cast<llvm::ArrayType>(Ty)) {
+      uint64_t elemSize =
+          DL.getTypeAllocSize(arrayTy->getElementType()).getFixedValue();
+      if (elemSize == 0 || Offset / elemSize >= arrayTy->getNumElements()) {
+        return false;
+      }
+      Path.push_back(Offset / elemSize);
+      Offset %= elemSize;
+      Ty = arrayTy->getElementType();
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
 
-    llvm::ReturnInst::Create(getLLVMContext(), BB);
+static llvm::Constant *PPExtSetElementAtPath(llvm::Constant *C,
+                                             ArrayRef<unsigned> Path,
+                                             llvm::Constant *Value) {
+  if (Path.empty()) {
+    return Value;
+  }
+  auto *structTy = dyn_cast<llvm::StructType>(C->getType());
+  auto *arrayTy = dyn_cast<llvm::ArrayType>(C->getType());
+  if (!structTy && !arrayTy) {
+    return nullptr;
+  }
+  unsigned numElems =
+      structTy ? structTy->getNumElements() : arrayTy->getNumElements();
+  SmallVector<llvm::Constant *, 8> elems;
+  for (unsigned i = 0; i < numElems; ++i) {
+    llvm::Constant *elem = C->getAggregateElement(i);
+    if (!elem) {
+      return nullptr;
+    }
+    elems.push_back(elem);
+  }
+  elems[Path[0]] =
+      PPExtSetElementAtPath(elems[Path[0]], Path.drop_front(), Value);
+  if (!elems[Path[0]]) {
+    return nullptr;
+  }
+  if (structTy) {
+    return llvm::ConstantStruct::get(structTy, elems);
+  }
+  return llvm::ConstantArray::get(arrayTy, elems);
+}
 
-    // PP-EXT TODO: Check priority value
-    AddGlobalCtor(F, 104);
-    adjustPPLinkage(F);
+void CodeGenModule::PPExtEmitGlobalTags() {
+  const llvm::DataLayout &dl = getDataLayout();
+  for (const auto &[gvName, typeName] : PPGlobalTagInits) {
+    auto *gv = getModule().getNamedGlobal(gvName);
+    if (!gv || !gv->hasInitializer()) {
+      // Defined in another file
+      continue;
+    }
+
+    // Generate the tag stores as usual, then move them into the initializer
+    auto *fn = llvm::Function::Create(llvm::FunctionType::get(VoidTy, false),
+                                      llvm::GlobalValue::InternalLinkage,
+                                      ManglePPGvInit(gvName), &getModule());
+    auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", fn);
+    PPExtInitTypeTagsRecursively(typeName, gv, bb);
+
+    llvm::Constant *init = gv->getInitializer();
+    for (auto &inst : *bb) {
+      auto *store = dyn_cast<llvm::StoreInst>(&inst);
+      if (!store) {
+        continue;
+      }
+      auto *value = dyn_cast<llvm::Constant>(store->getValueOperand());
+      llvm::APInt offset(dl.getIndexTypeSizeInBits(gv->getType()), 0);
+      auto *base = store->getPointerOperand()->stripAndAccumulateConstantOffsets(
+          dl, offset, /*AllowNonInbounds=*/true);
+      SmallVector<unsigned, 4> path;
+      if (!value || base != gv || offset.isNegative() ||
+          !PPExtFindElementPath(dl, gv->getValueType(), offset.getZExtValue(),
+                                value->getType(), path)) {
+        init = nullptr;
+        break;
+      }
+      init = PPExtSetElementAtPath(init, path, value);
+      if (!init) {
+        break;
+      }
+    }
+
+    fn->eraseFromParent();
+    if (!init) {
+      Error(SourceLocation(),
+            "cannot put PP specialization tags into the initializer of "
+            "global '" + gvName + "'");
+      continue;
+    }
+    gv->setInitializer(init);
   }
 }
 
-void CodeGenModule::PPExtRecordCreateSpec(llvm::Function *FnCreateSpec,
-                                          RecordDecl *RDSpec,
-                                          llvm::Module &Parent) {
-  // Create initializer declaration
-  std::vector<llvm::Type *> ArgTypes;
-  // auto* PointeeType = llvm::Type::getInt8Ty(getLLVMContext());
-  // auto* ResultType = llvm::PointerType::get(PointeeType, 0);
-  llvm::FunctionType *FnTy = llvm::FunctionType::get(VoidTy, ArgTypes, false);
-
-  // Extract generalization name
-  auto SpecName = RDSpec->getName();
-  const bool IsSpecialization = IsPPStructSpecialization(SpecName);
-  StringRef GenName = IsSpecialization
-                          ? DemanglePPStructSpecialization(SpecName).first
-                          : SpecName;
-
-  // Check that SpecName is not like Figure.Decor.Figure.Something
-  // because in this fucntion we register create_spec
-  // which will be invoked by get_spec_ptr(Figure, N)
-  // not by get_spec_ptr(Figure.Decor, N), which is not supported
-  // (and maybe do not need at all, it is a research question)
-  assert((SpecName.count("____") == 0) &&
-         "Trying to record decorated struct for get_spec_ptr usage");
-  std::string FName = ManglePPRecordCS(SpecName);
-  StringRef FNameRef(FName); // Degub purpose
-  auto *FnRecordCSArr = Parent.getFunction(FNameRef);
-  if (FnRecordCSArr != nullptr) {
-    return;
+llvm::GlobalVariable* CodeGenModule::PPExtGetOrCreateSpecMarker(StringRef Name) {
+  // Name is either a specialization ("__pp_struct_Figure__rect") or "void".
+  StringRef genName = Name;
+  StringRef variantName = kPPVoidSpecName;
+  std::string structName = ManglePPStruct(Name);
+  if (IsPPStructSpecialization(Name)) {
+    std::tie(genName, variantName) = DemanglePPStructSpecialization(Name);
+    structName = Name.str();
   }
 
-  FnRecordCSArr = llvm::Function::Create(
-      FnTy, llvm::GlobalValue::LinkageTypes::WeakAnyLinkage,
-      0, // AddressSpace
-      FName, &Parent);
-
-  // Add body to initializer
-  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FnRecordCSArr);
-
-  // Decremented specialization tag
-  auto specTagName = ManglePPTag(SpecName);
-  StringRef TmpDbg2(specTagName);
-  auto ASTIntTy = getContext().IntTy;
-  auto CGIntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-  llvm::Value *SpecTagPtr = getModule().getGlobalVariable(specTagName);
-
-  auto CGAlignment = getContext().getAlignOfGlobalVarInChars(ASTIntTy, nullptr);
-  llvm::Value *LoadGV;
-  if (!IsSpecialization) {
-    LoadGV = llvm::Constant::getNullValue(CGIntTy);
-  } else {
-    LoadGV = new llvm::LoadInst(CGIntTy, SpecTagPtr, Twine(), false,
-                                CGAlignment.getAsAlign(), BB);
+  std::string markerName = ManglePPMarker(structName);
+  if (auto *existing = getModule().getGlobalVariable(markerName)) {
+    return existing;
   }
 
-  auto ASTLongLongTy = getContext().LongLongTy;
-  auto CGLongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-  auto DecrIdx64 = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                          LoadGV, CGLongLongTy, "", BB);
-
-  // Array of create_spec
-  auto initArrName = ManglePPCSArr(GenName);
-  StringRef TmpDbg(initArrName);
-  auto *InitArrPtr = getModule().getGlobalVariable(initArrName);
-  auto *FnPtrType = VoidPtrTy;
-  if (!InitArrPtr) {
-    InitArrPtr = new llvm::GlobalVariable(
-        getModule(), FnPtrType, false,
-        llvm::GlobalValue::LinkageTypes::LinkOnceODRLinkage, nullptr,
-        initArrName);
-    InitArrPtr->setAlignment(llvm::MaybeAlign(8));
-    InitArrPtr->setInitializer(llvm::Constant::getNullValue(FnPtrType));
+  // "void" goes first in every file, so its tag is 0
+  if (IsPPStructSpecialization(Name)) {
+    PPExtGetOrCreateSpecMarker(genName);
   }
 
-  auto *LoadInitArr = new llvm::LoadInst(FnPtrType, InitArrPtr, "", BB);
+  SmallString<64> str(variantName);
+  auto *strData = llvm::ConstantDataArray::getString(getLLVMContext(), str, true);
+  auto *strGV = new llvm::GlobalVariable(getModule(), strData->getType(), true,
+                                         llvm::GlobalValue::PrivateLinkage,
+                                         strData, ".pp_spec_name");
+  strGV->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  strGV->setAlignment(llvm::MaybeAlign(1));
 
-  // Store function pointer
-  llvm::Value *Idxs[] = {DecrIdx64};
-  auto *Elem = llvm::GetElementPtrInst::CreateInBounds(FnPtrType, LoadInitArr,
-                                                       Idxs, "", BB);
-  new llvm::StoreInst(FnCreateSpec, Elem, BB);
+  // The definition comes later in this file or from another one
+  std::string createSpecName =
+      ManglePPSpecFunction(PPSpecFuncKind::CreateSpec, Name);
+  llvm::Function *createSpec = getModule().getFunction(createSpecName);
+  if (!createSpec) {
+    createSpec = llvm::Function::Create(
+        llvm::FunctionType::get(Int8PtrTy, false),
+        llvm::GlobalValue::ExternalLinkage, createSpecName, &getModule());
+  }
 
-  llvm::ReturnInst::Create(getLLVMContext(), BB);
-  AddGlobalCtor(FnRecordCSArr, 103);
+  // { name, create_spec }
+  llvm::Constant *fields[] = {strGV, createSpec};
+  auto *recordTy = llvm::ArrayType::get(VoidPtrTy, 2);
+  auto *marker = new llvm::GlobalVariable(
+      getModule(), recordTy, false,
+      llvm::GlobalValue::LinkageTypes::LinkOnceODRLinkage,
+      llvm::ConstantArray::get(recordTy, fields), markerName);
+  marker->setAlignment(llvm::MaybeAlign(8));
+  marker->setSection(ManglePPSpecsSection(genName));
+  marker->setComdat(getModule().getOrInsertComdat(markerName));
+  addUsedGlobal(marker);
+  return marker;
+}
+
+llvm::Constant *CodeGenModule::PPExtGetTagValue(StringRef StructName) {
+  // Absolute symbol defined by the linker, its value is the tag
+  std::string name = ManglePPTagValue(StructName);
+  auto *sym = getModule().getGlobalVariable(name);
+  if (!sym) {
+    sym = new llvm::GlobalVariable(getModule(), Int8Ty, false,
+                                   llvm::GlobalValue::ExternalLinkage, nullptr,
+                                   name);
+    sym->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    sym->setDSOLocal(true);
+  }
+  return llvm::ConstantExpr::getPtrToInt(sym, IntTy);
+}
+
+llvm::Value *CodeGenModule::PPExtGetSpecsCount(llvm::BasicBlock *BB,
+                                               StringRef GenName) {
+  // Number of records in pp_specs_<Gen>, "void" included
+  auto *specsStart =
+      getModule().getOrInsertGlobal(ManglePPStartSpecs(GenName), Int8PtrTy);
+  auto *specsStop =
+      getModule().getOrInsertGlobal(ManglePPStopSpecs(GenName), Int8PtrTy);
+  auto *startInt = new llvm::PtrToIntInst(specsStart, Int64Ty, "", BB);
+  auto *stopInt = new llvm::PtrToIntInst(specsStop, Int64Ty, "", BB);
+  auto *bytes = llvm::BinaryOperator::CreateSub(stopInt, startInt, "", BB);
+
+  auto *recordTy = llvm::ArrayType::get(VoidPtrTy, 2);
+  auto *recordSize = llvm::ConstantInt::get(
+      Int64Ty, getDataLayout().getTypeAllocSize(recordTy));
+  return llvm::BinaryOperator::CreateExactUDiv(bytes, recordSize, "", BB);
+}
+
+llvm::Value *
+CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
+                                  const FunctionDecl::MMParams &Gens) {
+  // (tag0 * N1 + tag1) * N2 + tag2 ..., axis 0 is the most significant
+  llvm::Value *index = llvm::ConstantInt::get(Int64Ty, 0);
+  for (const auto &genParam : Gens.ParamsList) {
+    auto *genRD = genParam.BaseRD ? genParam.BaseRD : genParam.RD;
+    auto *count = PPExtGetSpecsCount(BB, genRD->getName());
+
+    auto *genRecTy = getTypes().ConvertTypeForMem(
+        genParam.RD->getTypeForDecl()->getCanonicalTypeInternal());
+    llvm::Value *tagIdxs[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, genParam.IdxOfTypeTag)};
+    auto *tagPtr = llvm::GetElementPtrInst::CreateInBounds(
+        genRecTy, F->getArg(genParam.ParamIdx), tagIdxs, "", BB);
+    auto *tag = new llvm::LoadInst(IntTy, tagPtr, "", BB);
+    auto *tag64 = new llvm::ZExtInst(tag, Int64Ty, "", BB);
+
+    auto *scaled = llvm::BinaryOperator::CreateMul(index, count, "", BB);
+    index = llvm::BinaryOperator::CreateAdd(scaled, tag64, "", BB);
+  }
+  return index;
 }
 
 void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
   PPExtInitStackAllocatedVars(F);
-
-  if (IsPPIncTagsIdentifier(F->getName())) {
-    StringRef GenName = DemanglePPIncTags(F->getName());
-    PPExtInitCreateSpecArray(GenName, *F->getParent());
-    return;
-  }
 
   for (auto *FSpec : PPCreateSpecsToDefine) {
     adjustPPLinkage(FSpec);
@@ -6929,52 +6934,36 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
 #endif
 
       if (Kind == PPSpecFuncKind::GetSpecPtr) {
-        auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
-        llvm::Value *Idx = FSpec->getArg(0);
-        auto arrName = ManglePPCSArr(TypeNameExtracted);
-        auto *InitArr = getModule().getGlobalVariable(arrName);
-        std::vector<llvm::Type *> ArgTypes;
-        auto *ResultType = Int8PtrTy;
-        llvm::FunctionType *FnTy =
-            llvm::FunctionType::get(ResultType, ArgTypes, false);
+        // Call create_spec from record N of pp_specs_<Gen>
+        auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
+        auto *specsStart = getModule().getOrInsertGlobal(
+            ManglePPStartSpecs(TypeNameExtracted), Int8PtrTy);
 
-        auto *FnPtrType = VoidPtrTy;
-
-        // Extend parameter to i64
         // PP-EXT TODO: Change type in function signature
         //    (from get_spec_ptr(i32) to get_spec_ptr(i64))
-        auto ASTLongLongTy = getContext().LongLongTy;
-        auto MyLongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-        auto *IdxExt = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                              Idx, MyLongLongTy, "", BB);
+        auto *idx = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
+                                           FSpec->getArg(0), Int64Ty, "", bb);
 
-        // Load pointer to necessary create_spec
-        llvm::Value *TypeTagsIdxs[] = {IdxExt};
-        auto *LoadInitArr = new llvm::LoadInst(FnPtrType, InitArr, "", BB);
-        auto *Elem = llvm::GetElementPtrInst::CreateInBounds(
-            FnPtrType, LoadInitArr, TypeTagsIdxs, "", BB);
-        auto LoadElem = new llvm::LoadInst(FnPtrType, Elem, "", BB);
+        // { name, create_spec }
+        auto *recordTy = llvm::ArrayType::get(VoidPtrTy, 2);
+        llvm::Value *idxs[] = {idx, llvm::ConstantInt::get(Int32Ty, 1)};
+        auto *field = llvm::GetElementPtrInst::CreateInBounds(
+            recordTy, specsStart, idxs, "", bb);
+        auto *createSpec = new llvm::LoadInst(VoidPtrTy, field, "", bb);
 
-        // Execute create_spec
-        SmallVector<llvm::Value *> VecArgs;
-        ArrayRef<llvm::Value *> Args(VecArgs);
-        auto *CI = llvm::CallInst::Create(FnTy, LoadElem, Args, "call_res", BB);
-        llvm::ReturnInst::Create(getLLVMContext(), CI, BB);
+        SmallVector<llvm::Value *> noArgs;
+        auto *call = llvm::CallInst::Create(
+            llvm::FunctionType::get(Int8PtrTy, false), createSpec, noArgs,
+            "call_res", bb);
+        llvm::ReturnInst::Create(getLLVMContext(), call, bb);
         continue;
       }
 
       if (Kind == PPSpecFuncKind::GetSpecSize) {
-        auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
-        auto gvName = ManglePPTags(TypeNameExtracted);
-        auto *GV = getModule().getGlobalVariable(gvName);
-        auto ASTIntTy = getContext().IntTy;
-        auto IntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-        auto *LoadGlobalTag = new llvm::LoadInst(IntTy, GV, "tags", BB);
-        llvm::APInt api1(32, 1);
-        auto *OneVal = llvm::ConstantInt::get(getLLVMContext(), api1);
-        auto *IncrementedTags =
-            llvm::BinaryOperator::CreateNSWAdd(LoadGlobalTag, OneVal, "", BB);
-        llvm::ReturnInst::Create(getLLVMContext(), IncrementedTags, BB);
+        auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
+        auto *count = PPExtGetSpecsCount(bb, TypeNameExtracted);
+        auto *result = new llvm::TruncInst(count, IntTy, "", bb);
+        llvm::ReturnInst::Create(getLLVMContext(), result, bb);
         continue;
       }
 
@@ -7054,13 +7043,10 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
 
         adjustPPLinkage(FSpec);
 
+        // A decorated generalization ("____") is a type of a variable,
+        // not a specialization, so it has no marker
         if (FSpec->getName().count("____") == 0) {
-          // Do not register decorated generalization
-          // Now we support only `get_spec_ptr(Figure, N)`
-          // not `get_spec_ptr(Figure.Decor, N)`
-          // (and maybe we do not need it at all, it is a question for further
-          // research)
-          PPExtRecordCreateSpec(FSpec, RecordTy, *FSpec->getParent());
+          PPExtGetOrCreateSpecMarker(RecordTy->getName());
         }
       }
     }
@@ -7104,118 +7090,7 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
   }
 
   auto *DefaultHandler = ExtractDefaultPPMMImplementation(F, FD);
-
-  llvm::ArrayRef<llvm::Type *> Params;
-  auto AllocaFTy = llvm::FunctionType::get(VoidTy, Params, false);
-  auto *NewF = llvm::Function::Create(
-      AllocaFTy, llvm::GlobalValue::LinkageTypes::ExternalLinkage,
-      ManglePPAlloc(FName.str()), &getModule());
-
-  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", NewF);
-  CreateCallPrintf(BB, "[PP-EXT] Allocation start\n");
-  auto genName =
-      ManglePPTags(Generalizations.ParamsList[0].RD->getNameAsString());
-  auto ASTIntTy = getContext().IntTy;
-  auto ASTLongLongTy = getContext().LongLongTy;
-  auto MyIntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-  auto MyLongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-  auto *GV = getModule().getGlobalVariable(genName);
-  auto MyAlignment = getContext().getAlignOfGlobalVarInChars(ASTIntTy, nullptr);
-  auto *LoadGVDef = new llvm::LoadInst(MyIntTy, GV, Twine(), false,
-                                       MyAlignment.getAsAlign(), BB);
-
-  llvm::APInt apint1_32(32, 1);
-  auto Int1_Number32 = llvm::ConstantInt::get(getLLVMContext(), apint1_32);
-  auto *LoadGV = llvm::BinaryOperator::CreateNSWAdd(LoadGVDef, Int1_Number32,
-                                                    "Increment", BB);
-  llvm::APInt apint8(64, 8);
-  auto Int8_Number = llvm::ConstantInt::get(getLLVMContext(), apint8);
-
-  auto *CInstr = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                        LoadGV, MyLongLongTy, "", BB);
-  auto MulInstr = llvm::BinaryOperator::Create(
-      llvm::BinaryOperator::BinaryOps::Mul, Int8_Number, CInstr, "", BB);
-  // PP-EXT TODO: Make loop starting with i = 0
-  for (auto i = 1UL; i < Generalizations.ParamsList.size(); ++i) {
-    auto nextGenName =
-        ManglePPTags(Generalizations.ParamsList[i].RD->getNameAsString());
-    auto *nextGV = getModule().getGlobalVariable(nextGenName);
-    auto *LoadNextGVRaw = new llvm::LoadInst(MyIntTy, nextGV, Twine(), false,
-                                             MyAlignment.getAsAlign(), BB);
-    auto *LoadNextGV = llvm::BinaryOperator::CreateNSWAdd(
-        LoadNextGVRaw, Int1_Number32, "Increment", BB);
-    auto *nextCInstr = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                              LoadNextGV, MyLongLongTy, "", BB);
-    MulInstr = llvm::BinaryOperator::Create(
-        llvm::BinaryOperator::BinaryOps::Mul, MulInstr, nextCInstr, "", BB);
-  }
-
-  // Construct and invoke malloc
-  auto initArrName = ManglePPMMInitArray(FName);
-  StringRef initArrNameRef(initArrName); // For debug purpose
-  {
-    StringRef MangledName = "malloc";
-    llvm::Function *F = getModule().getFunction(MangledName);
-    if (!F) {
-      auto *MallocResultType = Int8PtrTy;
-      auto *Arg1Type = Int64Ty;
-      SmallVector<llvm::Type *, 8> ArgTypes(1);
-      ArgTypes[0] = Arg1Type;
-      auto *FTy = llvm::FunctionType::get(MallocResultType, ArgTypes, false);
-      F = llvm::Function::Create(FTy, llvm::Function::ExternalLinkage,
-                                 MangledName, &getModule());
-    }
-
-    llvm::AttrBuilder FuncAttrs(getLLVMContext());
-    llvm::AttrBuilder RetAttrs(getLLVMContext());
-    std::optional<unsigned> NumElemsParam;
-    FuncAttrs.addAllocSizeAttr(0, NumElemsParam);
-    getDefaultFunctionAttributes(MangledName, false, false, FuncAttrs);
-    std::vector<std::string> Features;
-    Features = getTarget().getTargetOpts().Features;
-    FuncAttrs.addAttribute("target-cpu", "x86-64");
-    FuncAttrs.addAttribute("tune-cpu", "generic");
-    llvm::sort(Features);
-    FuncAttrs.addAttribute("target-features", llvm::join(Features, ","));
-    llvm::AttrBuilder Attrs(getLLVMContext());
-    Attrs.addAttribute(llvm::Attribute::NoUndef);
-    Attrs.addStackAlignmentAttr(llvm::MaybeAlign(0));
-    SmallVector<llvm::AttributeSet, 4> ArgAttrs(1);
-    ArgAttrs[0] = ArgAttrs[0].addAttributes(
-        getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), Attrs));
-    llvm::AttributeList PAL;
-    PAL = llvm::AttributeList::get(
-        getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), FuncAttrs),
-        llvm::AttributeSet::get(getLLVMContext(), RetAttrs), ArgAttrs);
-    F->setAttributes(PAL);
-    F->setCallingConv(static_cast<llvm::CallingConv::ID>(0));
-    F->setDSOLocal(false);
-
-    SmallVector<llvm::OperandBundleDef, 1> BundleListBundleList;
-    SmallVector<llvm::Value *, 16> IRCallArgs(1);
-    IRCallArgs[0] = MulInstr;
-    CreateCallPrintf(BB, "[PP-EXT] Allocation size for malloc (bytes): %lld\n",
-                     MulInstr);
-    auto *CI = llvm::CallInst::Create(F->getFunctionType(), F, IRCallArgs,
-                                      "call_malloc", BB);
-    CI->setAttributes(PAL);
-    auto *Ptr = getModule().getGlobalVariable(initArrName);
-    assert(Ptr && "[PP-EXT] Asked for unnallocated array of handlers");
-
-    CreateCallPrintf(BB, "[PP-EXT] Allocation Set InitArr %p\n", Ptr);
-    new llvm::StoreInst(CI, Ptr, BB);
-    auto *LoadTmp = new llvm::LoadInst(Int64Ty, Ptr, "", BB);
-    CreateCallPrintf(BB, "[PP-EXT] Allocation Set InitArr First 64bits: %p\n",
-                     LoadTmp);
-  }
-
-  auto *HandlersArray = getModule().getGlobalVariable(initArrName);
-  auto *BBEnd =
-      InitPPHandlersArray(BB, MulInstr, HandlersArray, DefaultHandler);
-
-  CreateCallPrintf(BBEnd, "[PP-EXT] Allocation end\n");
-  llvm::ReturnInst::Create(getLLVMContext(), BBEnd);
-  AddGlobalCtor(NewF, 102);
+  PPExtEmitDescRecord(F, DefaultHandler, Generalizations);
 }
 
 void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
@@ -7262,7 +7137,7 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     auto *TagElem = llvm::GetElementPtrInst::CreateInBounds(
         HeadRecTy, HeadElem, IdxsTagField, "pp_spec_type", IPoint);
 
-    auto genName = ManglePPTag(NameOfVariable);
+    StringRef tagStructName = NameOfVariable;
 
     auto fourUnderscorePos = NameOfVariable.find("____");
     if (fourUnderscorePos != StringRef::npos) {
@@ -7277,10 +7152,10 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
         auto StartPos = NextPos + Sz - 1;
         SpecName = GenName.substr(StartPos, EndOfTypePos - StartPos);
         auto BaseName = GenName.substr(0, fourUnderscorePos);
-        genName = ManglePPTag(BaseName);
+        tagStructName = BaseName;
 
 #ifdef PPEXT_DUMP
-        StringRef GN(genName);
+        StringRef GN(tagStructName);
         printf("%s\n", GN.data());
 #endif
 
@@ -7289,33 +7164,27 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
       }
     }
 
-    StringRef DbgStr(genName);
-    auto *GV = getModule().getGlobalVariable(genName);
+    // The generalization itself ("void") has tag 0
     auto ASTIntTy = getContext().IntTy;
     auto IntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-    if (GV) {
-      auto *LoadGlobalTag =
-          new llvm::LoadInst(IntTy, GV, "global_spec_tag", IPoint);
-      new llvm::StoreInst(LoadGlobalTag, TagElem, IPoint);
-    } else {
-      new llvm::StoreInst(llvm::Constant::getNullValue(IntTy), TagElem, IPoint);
+    llvm::Constant *tag = llvm::Constant::getNullValue(IntTy);
+    if (IsPPStructSpecialization(tagStructName) &&
+        !tagStructName.contains("____")) {
+      tag = PPExtGetTagValue(tagStructName);
     }
+    new llvm::StoreInst(tag, TagElem, IPoint);
 
     // tag for the current struct is inited
     // next step: init tags for direct fields
     auto FieldsToInit = PPExtGetRDListToInit(RecordTy);
     for (auto &F : FieldsToInit) {
-      llvm::APInt Apint0(32, 0);
       llvm::APInt ApintIdx(32, F.Idx);
-      auto *Number0 = llvm::ConstantInt::get(getLLVMContext(), Apint0);
       auto *NumberIdx = llvm::ConstantInt::get(getLLVMContext(), ApintIdx);
       llvm::Value *FieldIdxs[] = {Number0, NumberIdx};
-      auto Qty = Ty->getCanonicalTypeInternal();
-      auto *GenRecTy = getTypes().ConvertTypeForMem(Qty);
-      auto *HeadElem = llvm::GetElementPtrInst::CreateInBounds(
-          GenRecTy, PtrToObjForGEP, FieldIdxs, "pp_struct_field_to_init",
-          IPoint);
-      PPExtInitGenOrSpec(IPoint, F.RD->getName(), HeadElem);
+      // F.Idx is a field number in the head, not in the whole struct
+      auto *fieldElem = llvm::GetElementPtrInst::CreateInBounds(
+          HeadRecTy, HeadElem, FieldIdxs, "pp_struct_field_to_init", IPoint);
+      PPExtInitGenOrSpec(IPoint, F.RD->getName(), fieldElem);
     }
 
     auto Pos = NameOfVariable.find("____");
@@ -7343,207 +7212,6 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
       }
     }
   } while (Ty);
-}
-
-llvm::BasicBlock *CodeGenModule::InitPPHandlersArray(
-    llvm::BasicBlock *BB, llvm::Value *AllocatedBytes,
-    llvm::Value *HandlersArray, llvm::Value *DefaultHandler) {
-  auto ASTLongLongTy = getContext().LongLongTy;
-  auto LongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-
-  auto *SizeAlloca = new llvm::AllocaInst(LongLongTy, 0, "Size", BB);
-  auto *IterAlloca = new llvm::AllocaInst(LongLongTy, 0, "Iter", BB);
-
-  llvm::APInt apint8(64, 8);
-  auto *Int8_Number = llvm::ConstantInt::get(getLLVMContext(), apint8);
-  llvm::APInt apint0(64, 0);
-  auto *Int0_Number = llvm::ConstantInt::get(getLLVMContext(), apint0);
-  llvm::APInt apint1(64, 1);
-  auto *Int1_Number = llvm::ConstantInt::get(getLLVMContext(), apint1);
-
-  CreateCallPrintf(BB, "[PP-EXT] InitPPHandlersArray\n");
-  auto *NumOfHandlers = llvm::BinaryOperator::Create(
-      llvm::Instruction::BinaryOps::UDiv, AllocatedBytes, Int8_Number, "", BB);
-
-  {
-    CreateCallPrintf(BB, "[PP-EXT] InitPPHandlersArray Addr: %p\n",
-                     HandlersArray);
-    auto *LoadTmp = new llvm::LoadInst(Int64Ty, HandlersArray, "", BB);
-    CreateCallPrintf(BB, "[PP-EXT] InitPPHandlersArray First 64bit: %p\n",
-                     LoadTmp);
-  }
-
-  CreateCallPrintf(BB, "[PP-EXT] InitPPHandlersArray NumOfHandlers %d\n",
-                   NumOfHandlers);
-  CreateCallPrintf(BB, "[PP-EXT] InitPPHandlersArray DefaultHandler %p\n",
-                   DefaultHandler);
-  new llvm::StoreInst(NumOfHandlers, SizeAlloca, BB);
-  new llvm::StoreInst(Int0_Number, IterAlloca, BB);
-
-  auto *BBCond =
-      llvm::BasicBlock::Create(getLLVMContext(), "for.cond", BB->getParent());
-  llvm::BranchInst::Create(BBCond, BB);
-
-  // Condition BB
-  auto *CurIter = new llvm::LoadInst(LongLongTy, IterAlloca, "", BBCond);
-  // PP-EXT TODO: Load it only once in entry BB
-  auto *CurSize = new llvm::LoadInst(LongLongTy, SizeAlloca, "", BBCond);
-  auto *CurCmp = llvm::CmpInst::Create(llvm::Instruction::OtherOps::ICmp,
-                                       llvm::CmpInst::Predicate::ICMP_ULT,
-                                       CurIter, CurSize, "", BBCond);
-
-  auto *BBBody =
-      llvm::BasicBlock::Create(getLLVMContext(), "for.body", BB->getParent());
-  auto *BBInc =
-      llvm::BasicBlock::Create(getLLVMContext(), "for.inc", BB->getParent());
-  auto *BBEnd =
-      llvm::BasicBlock::Create(getLLVMContext(), "for.end", BB->getParent());
-
-  llvm::BranchInst::Create(BBBody, BBEnd, CurCmp, BBCond);
-
-  // Body BB
-  auto *ArrayPtr = HandlersArray;
-  auto *CurIdx = new llvm::LoadInst(LongLongTy, IterAlloca, "", BBBody);
-  CreateCallPrintf(BBBody, "[PP-EXT] InitPPHandlersArray CurIdx %lld\n",
-                   CurIdx);
-  auto *FnPtrType = VoidPtrTy;
-  auto *LoadInitArr = new llvm::LoadInst(FnPtrType, ArrayPtr, "", BBBody);
-  llvm::Value *Idxs[] = {CurIdx};
-  auto *Elem = llvm::GetElementPtrInst::CreateInBounds(FnPtrType, LoadInitArr,
-                                                       Idxs, "", BBBody);
-  CreateCallPrintf(BBBody, "[PP-EXT] InitPPHandlersArray Elem ptr: %p\n", Elem);
-  auto *ElemValB = new llvm::LoadInst(LongLongTy, Elem, "", BBBody);
-  CreateCallPrintf(BBBody,
-                   "[PP-EXT] InitPPHandlersArray ElemVal before init: %p\n",
-                   ElemValB);
-  new llvm::StoreInst(DefaultHandler, Elem, BBBody);
-  auto *ElemValA = new llvm::LoadInst(LongLongTy, Elem, "", BBBody);
-  CreateCallPrintf(BBBody,
-                   "[PP-EXT] InitPPHandlersArray ElemVal after init: %p\n",
-                   ElemValA);
-  llvm::BranchInst::Create(BBInc, BBBody);
-
-  // Inc BB
-  auto *IterForInc = new llvm::LoadInst(LongLongTy, IterAlloca, "", BBInc);
-  auto *IncrementedIter =
-      llvm::BinaryOperator::CreateAdd(IterForInc, Int1_Number, "", BBInc);
-  new llvm::StoreInst(IncrementedIter, IterAlloca, BBInc);
-  llvm::BranchInst::Create(BBCond, BBInc);
-
-  {
-    auto *LoadTmp = new llvm::LoadInst(Int64Ty, HandlersArray, "", BBEnd);
-    CreateCallPrintf(
-        BBEnd, "[PP-EXT] InitPPHandlersArray First 64bit after init: %p\n",
-        LoadTmp);
-  }
-  return BBEnd;
-}
-
-llvm::Value *
-CodeGenModule::PPExtGetIndexForMM(llvm::BasicBlock *BB,
-                                  const FunctionDecl::MMParams &Gens) {
-  assert(BB);
-  auto GetIdxForGen = [&](const FunctionDecl::PPMMParam &g) -> llvm::Value * {
-    auto Qty = g.RD->getTypeForDecl()->getCanonicalTypeInternal();
-    auto *GenRecTy = getTypes().ConvertTypeForMem(Qty);
-
-    auto *GenRecPtr = new llvm::AllocaInst(VoidPtrTy, 0, "", BB);
-    auto CurIdxInt = g.IdxOfTypeTag;
-    auto ParamIdxInt = g.ParamIdx;
-    auto *F = BB->getParent();
-    auto *GenRecParamPtr = F->getArg(ParamIdxInt);
-    new llvm::StoreInst(GenRecParamPtr, GenRecPtr, BB);
-
-    llvm::APInt api0(32, 0);
-    llvm::APInt apiIndx(32, CurIdxInt);
-    auto *ZeroVal = llvm::ConstantInt::get(getLLVMContext(), api0);
-    auto *CurIdx = llvm::ConstantInt::get(getLLVMContext(), apiIndx);
-    CreateCallPrintf(BB, "[PP-EXT] MM Index of typetag %d\n", CurIdx);
-
-    llvm::Value *Idxs[] = {ZeroVal, CurIdx};
-
-    auto *TypeTagPtr = llvm::GetElementPtrInst::CreateInBounds(
-        GenRecTy, GenRecParamPtr, Idxs, "", BB);
-
-#ifdef PPEXT_DUMP
-    TypeTagPtr->dump();
-#endif
-
-    auto *TypeTag = new llvm::LoadInst(IntTy, TypeTagPtr, "", BB);
-
-    CreateCallPrintf(BB, "[PP-EXT] MM TypeTag %d\n", TypeTag);
-
-    return TypeTag;
-  };
-
-  auto ASTIntTy = getContext().IntTy;
-  auto ASTLongLongTy = getContext().LongLongTy;
-  auto *MyIntTy = getTypes().ConvertTypeForMem(ASTIntTy);
-
-  auto GetTagForType = [&](const FunctionDecl::PPMMParam &g) -> llvm::Value * {
-    if (g.PVD->PPExtIsIdentGenAsSpec()) {
-      return llvm::Constant::getNullValue(MyIntTy);
-    }
-    auto genName = ManglePPTag(g.RD->getName());
-    StringRef StrRefTagsName(genName);
-    auto *GV = getModule().getGlobalVariable(genName);
-    auto MyAlignment =
-        getContext().getAlignOfGlobalVarInChars(ASTIntTy, nullptr);
-    auto *LoadGV = new llvm::LoadInst(MyIntTy, GV, Twine(), false,
-                                      MyAlignment.getAsAlign(), BB);
-    return LoadGV;
-  };
-
-  auto Getter = [&](const FunctionDecl::PPMMParam &g) -> llvm::Value * {
-    // If we have a Recorder for Specialization, then
-    //   we take indexes from typenames
-    //   which are mangled in specialized multimethod name
-    // If we have a default dispatch function, then
-    //   then we take indexes from multimethod's arguments
-    return Gens.IsSpecialization ? GetTagForType(g) : GetIdxForGen(g);
-  };
-
-  llvm::APInt apint1_32(32, 1);
-  auto Int1_Number32 = llvm::ConstantInt::get(getLLVMContext(), apint1_32);
-  llvm::Value *CurIdx = llvm::Constant::getNullValue(Int32Ty);
-  llvm::Value *TagsProduct = Int1_Number32;
-  for (auto FuncParam : Gens.ParamsList) {
-    // Get type tag
-    auto *TypeTagIdx = Getter(FuncParam);
-
-    // Multiply
-    auto *Mul = llvm::BinaryOperator::Create(
-        llvm::BinaryOperator::BinaryOps::Mul, TypeTagIdx, TagsProduct, "", BB);
-
-    // And Add CurIdx to it
-    // Now we have valid index for this iteration
-    CurIdx = llvm::BinaryOperator::CreateAdd(CurIdx, Mul, "", BB);
-
-    // Get tags number
-    auto BaseRD = FuncParam.BaseRD ? FuncParam.BaseRD : FuncParam.RD;
-    auto genName = ManglePPTags(BaseRD->getName());
-    auto *TagsCount = getModule().getGlobalVariable(genName);
-
-    // Increment tags number
-    auto TagsCountAlignment =
-        getContext().getAlignOfGlobalVarInChars(ASTIntTy, nullptr);
-    auto *LoadTagsCountRaw =
-        new llvm::LoadInst(MyIntTy, TagsCount, Twine(), false,
-                           TagsCountAlignment.getAsAlign(), BB);
-    auto *LoadTagsCount = llvm::BinaryOperator::CreateNSWAdd(
-        LoadTagsCountRaw, Int1_Number32, "Increment", BB);
-
-    // Update TagsProduct to use in next iteration
-    TagsProduct =
-        llvm::BinaryOperator::Create(llvm::BinaryOperator::BinaryOps::Mul,
-                                     LoadTagsCount, TagsProduct, "", BB);
-  }
-
-  // Extend index to i64
-  auto LongLongTy = getTypes().ConvertTypeForMem(ASTLongLongTy);
-  auto *CurIdxExt = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
-                                           CurIdx, LongLongTy, "", BB);
-  return CurIdxExt;
 }
 
 llvm::Function *
@@ -7580,37 +7248,15 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
     F->setAttributes(PAL);
   }
 
-  auto *TypeTagIdxExt = PPExtGetIndexForMM(&F->getEntryBlock(), Gens);
-  CreateCallPrintf(BB, "[PP-EXT] MM TypeTagIdxExt %lld\n", TypeTagIdxExt);
-
   auto FName = F->getName();
   auto FnTy = F->getFunctionType();
-  auto initArrName = ManglePPMMInitArray(FName);
-  StringRef initArrNameRef(initArrName); // For debug purpose
-  auto *InitArr = getModule().getGlobalVariable(initArrName);
-  auto *FnPtrType = VoidPtrTy;
-  if (!InitArr) {
-    InitArr = new llvm::GlobalVariable(
-        getModule(), FnPtrType, false,
-        llvm::GlobalValue::LinkageTypes::ExternalLinkage, nullptr, initArrName);
-    InitArr->setAlignment(llvm::MaybeAlign(8));
-    InitArr->setDSOLocal(true);
-    InitArr->setInitializer(llvm::Constant::getNullValue(FnPtrType));
-
-#ifdef PPEXT_DUMP
-    InitArr->dump();
-#endif
-  }
-
-  llvm::Value *TypeTagsIdxs[] = {TypeTagIdxExt};
-  CreateCallPrintf(BB, "[PP-EXT] MM InitArr ptr %p\n", InitArr);
-  auto *LoadInitArr = new llvm::LoadInst(FnPtrType, InitArr, "", BB);
-  auto *Elem = llvm::GetElementPtrInst::CreateInBounds(FnPtrType, LoadInitArr,
-                                                       TypeTagsIdxs, "", BB);
-  CreateCallPrintf(BB, "[PP-EXT] MM InitArr elem %p\n", Elem);
-  auto LoadElem = new llvm::LoadInst(FnPtrType, Elem, "", BB);
-  CreateCallPrintf(BB, "[PP-EXT] MM InitArr LoadElem (to be executed): %p\n",
-                   LoadElem);
+  // Handler from the table built by the linker
+  auto *table = getModule().getOrInsertGlobal(
+      ManglePPStartTable(DemanglePPMM(FName).first), VoidPtrTy);
+  llvm::Value *cellIdxs[] = {PPExtGetTableIndex(BB, F, Gens)};
+  auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
+                                                       cellIdxs, "", BB);
+  auto LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
 
   SmallVector<llvm::Value *> VecArgs;
   for (auto &arg : F->args()) {

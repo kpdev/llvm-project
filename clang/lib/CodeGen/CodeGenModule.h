@@ -1878,27 +1878,29 @@ private:
 
   void PPExtInitGenOrSpec(llvm::InsertPosition IPoint, StringRef Name,
                           llvm::Value *ParentObject);
-  void PPExtRecordCreateSpec(llvm::Function *FnCreateSpec, RecordDecl *RDSpec,
-                             llvm::Module &Parent);
+  llvm::GlobalVariable *PPExtGetOrCreateSpecMarker(StringRef Name);
+  llvm::Constant *PPExtGetTagValue(StringRef StructName);
+  llvm::Value *PPExtGetSpecsCount(llvm::BasicBlock *BB, StringRef GenName);
+  llvm::Value *PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
+                                  const FunctionDecl::MMParams &Gens);
+  void PPExtEmitGlobalTags();
+  // Globals of PP types, their tags go to the initializer: {global, type}
+  std::vector<std::pair<std::string, std::string>> PPGlobalTagInits;
 
   void AddPPSpecialization(llvm::Function *F,
                            const FunctionDecl::MMParams &Gens);
-  void PPExtInitCreateSpecArray(StringRef GenName, llvm::Module &Parent);
-  llvm::Function *PPExtCreateMMRecorder(llvm::Function *BaseF);
+  void PPExtEmitImplRecord(llvm::Function *F, StringRef FnName,
+                           const FunctionDecl::MMParams &Gens);
+  void PPExtEmitDescRecord(llvm::Function *F, llvm::Function *DefaultHandler,
+                           const FunctionDecl::MMParams &Gens);
   llvm::Function *
   ExtractDefaultPPMMImplementation(llvm::Function *F,
                                    const clang::FunctionDecl *FD);
-  llvm::Value *PPExtGetIndexForMM(llvm::BasicBlock *BB,
-                                  const FunctionDecl::MMParams &Gens);
 
   void PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
                                     llvm::Value *PtrToObjForGEP,
                                     llvm::InsertPosition IPoint);
 
-  llvm::BasicBlock *InitPPHandlersArray(llvm::BasicBlock *BB,
-                                        llvm::Value *AllocatedBytes,
-                                        llvm::Value *HandlersArray,
-                                        llvm::Value *DefaultHandler);
   enum class InsertPrintfPos { Default, BeforeFirstInstr, BeforeRet };
   llvm::CallInst *
   CreateCallPrintf(llvm::BasicBlock *BB, StringRef FormatStr,
