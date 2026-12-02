@@ -48,8 +48,8 @@
 #include "clang/CodeGen/BackendUtil.h"
 #include "clang/CodeGen/ConstantInitBuilder.h"
 #include "clang/Frontend/FrontendDiagnostic.h"
-#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -62,6 +62,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PPMetadata.h"
 #include "llvm/IR/ProfileSummary.h"
 #include "llvm/ProfileData/InstrProfReader.h"
 #include "llvm/ProfileData/SampleProf.h"
@@ -6867,7 +6868,7 @@ CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
         genRecTy, F->getArg(genParam.ParamIdx + argOffset), tagIdxs, "", BB);
     auto *tag = new llvm::LoadInst(IntTy, tagPtr, "", BB);
     if (getCodeGenOpts().OptimizationLevel > 0)
-      tag->setMetadata("pp.dispatch.tag",
+      tag->setMetadata(llvm::PPDispatchTagMD,
                        llvm::MDNode::get(getLLVMContext(), {}));
     auto *tag64 = new llvm::ZExtInst(tag, Int64Ty, "", BB);
 

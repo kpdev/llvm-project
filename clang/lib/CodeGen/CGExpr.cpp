@@ -43,6 +43,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/MatrixBuilder.h"
+#include "llvm/IR/PPMetadata.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/MathExtras.h"
@@ -6524,7 +6525,7 @@ RValue CodeGenFunction::EmitCall(QualType CalleeType,
         auto Name = AllConcrete ? ManglePPMMSpecialization(FD->getName(), Specs)
                                 : std::string();
         LocalCallOrInvoke->setMetadata(
-            "pp.call.candidate",
+            llvm::PPCallCandidateMD,
             llvm::MDNode::get(getLLVMContext(),
                               llvm::MDString::get(getLLVMContext(), Name)));
       }

@@ -11,8 +11,8 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
-#include "llvm/Analysis/BlockFrequencyInfo.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
+#include "llvm/Analysis/BlockFrequencyInfo.h"
 #include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/ProfileSummaryInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -20,6 +20,7 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PPMetadata.h"
 #include "llvm/Support/CommandLine.h"
 #include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
@@ -46,7 +47,7 @@ static void canonicalizeTagAddresses(Function &F) {
     if (auto *SI = dyn_cast<StoreInst>(&I))
       Ptr = SI->getPointerOperand();
     else if (auto *LI = dyn_cast<LoadInst>(&I))
-      if (LI->getMetadata("pp.dispatch.tag"))
+      if (LI->getMetadata(PPDispatchTagMD))
         Ptr = LI->getPointerOperand();
     auto *GEP = dyn_cast_or_null<GetElementPtrInst>(Ptr);
     if (!GEP)
@@ -64,7 +65,7 @@ static void forwardTagLoads(Function &F) {
   SmallVector<LoadInst *, 8> Loads;
   for (Instruction &I : instructions(F))
     if (auto *LI = dyn_cast<LoadInst>(&I))
-      if (LI->isSimple() && LI->getMetadata("pp.dispatch.tag"))
+      if (LI->isSimple() && LI->getMetadata(PPDispatchTagMD))
         Loads.push_back(LI);
   if (Loads.empty())
     return;
@@ -115,11 +116,11 @@ PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
       auto *CB = dyn_cast<CallBase>(&I);
       if (!CB)
         continue;
-      MDNode *MD = CB->getMetadata("pp.call.candidate");
+      MDNode *MD = CB->getMetadata(PPCallCandidateMD);
       if (!MD)
         continue;
       // This is a consumed frontend hint, not a proof of the runtime target.
-      CB->setMetadata("pp.call.candidate", nullptr);
+      CB->setMetadata(PPCallCandidateMD, nullptr);
       Changed = true;
       auto *Name = MD->getNumOperands() == 1
                        ? dyn_cast<MDString>(MD->getOperand(0))
