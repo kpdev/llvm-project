@@ -11,18 +11,15 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/AssumptionCache.h"
-#include "llvm/Analysis/BasicAliasAnalysis.h"
 #include "llvm/Analysis/BlockFrequencyInfo.h"
 #include "llvm/Analysis/Loads.h"
 #include "llvm/Analysis/ProfileSummaryInfo.h"
-#include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PPMetadata.h"
 #include "llvm/Support/CommandLine.h"
-#include "llvm/TargetParser/Triple.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
 #include "llvm/Transforms/Utils/Cloning.h"
 #include <algorithm>
@@ -37,11 +34,10 @@ static cl::opt<bool> PPForwardTags(
     "pp-forward-tags", cl::Hidden, cl::init(true),
     cl::desc("Forward proven stored values to PP dispatch tag loads"));
 
-namespace {
-
 // The frontend may address a tag through a zero-offset head GEP. Match the
 // dispatcher's direct tag address without imposing this IR shape on CodeGen.
-static void canonicalizeTagAddresses(Function &F) {
+static bool canonicalizeTagAddresses(Function &F) {
+  bool Changed = false;
   for (Instruction &I : instructions(F)) {
     Value *Ptr = nullptr;
     if (auto *SI = dyn_cast<StoreInst>(&I))
@@ -54,14 +50,18 @@ static void canonicalizeTagAddresses(Function &F) {
       continue;
     Value *Base = GEP->getPointerOperand();
     Value *Stripped = Base->stripPointerCasts();
-    if (Base != Stripped && Base->getType() == Stripped->getType())
+    if (Base != Stripped && Base->getType() == Stripped->getType()) {
       GEP->setOperand(GEP->getPointerOperandIndex(), Stripped);
+      Changed = true;
+    }
   }
+  return Changed;
 }
 
 // Only forward stores, not load CSE: replacing another load would also require
-// merging its alias metadata. BasicAA must prove intervening writes harmless.
-static void forwardTagLoads(Function &F) {
+// merging its alias metadata. The configured AA pipeline must prove writes
+// between the store and load harmless.
+static void forwardTagLoads(Function &F, FunctionAnalysisManager &FAM) {
   SmallVector<LoadInst *, 8> Loads;
   for (Instruction &I : instructions(F))
     if (auto *LI = dyn_cast<LoadInst>(&I))
@@ -70,15 +70,14 @@ static void forwardTagLoads(Function &F) {
   if (Loads.empty())
     return;
 
-  canonicalizeTagAddresses(F);
-  TargetLibraryInfoImpl TLII(Triple(F.getParent()->getTargetTriple()));
-  TargetLibraryInfo TLI(TLII);
-  AssumptionCache AC(F);
-  BasicAAResult BasicAA(F.getDataLayout(), F, TLI, AC);
-  AAResults AA(TLI);
-  AA.addAAResult(BasicAA);
+  // Address canonicalization and load replacement do not change the CFG.
+  auto PA = PreservedAnalyses::none();
+  PA.preserveSet<CFGAnalyses>();
+  if (canonicalizeTagAddresses(F))
+    FAM.invalidate(F, PA);
   for (LoadInst *LI : Loads) {
-    // Queries are not reused across IR mutations.
+    // Reacquire AA after a replacement invalidates its dependent analyses.
+    auto &AA = FAM.getResult<AAManager>(F);
     BatchAAResults BatchAA(AA);
     BasicBlock *BB = LI->getParent();
     auto Scan = LI->getIterator();
@@ -94,6 +93,7 @@ static void forwardTagLoads(Function &F) {
         if (!IsLoadCSE && Available->getType() == LI->getType()) {
           LI->replaceAllUsesWith(Available);
           LI->eraseFromParent();
+          FAM.invalidate(F, PA);
         }
         break;
       }
@@ -104,8 +104,6 @@ static void forwardTagLoads(Function &F) {
     }
   }
 }
-
-} // namespace
 
 PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
   SmallPtrSet<Function *, 8> ForwardTagsIn;
@@ -135,7 +133,14 @@ PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
     }
   }
 
-  ProfileSummaryInfo PSI(M);
+  if (Calls.empty())
+    return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+
+  auto &FAM = AM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
+  auto &PSI = AM.getResult<ProfileSummaryAnalysis>(M);
+  auto GetAssumptionCache = [&FAM](Function &F) -> AssumptionCache & {
+    return FAM.getResult<AssumptionAnalysis>(F);
+  };
   for (auto [CB, Candidate] : Calls) {
     Function *Dispatcher = CB->getCalledFunction();
     if (!Dispatcher || Dispatcher->isDeclaration() ||
@@ -166,7 +171,6 @@ PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
 
     DebugLoc CallLoc = CB->getDebugLoc();
     Function *Caller = CB->getFunction();
-    auto &FAM = AM.getResult<FunctionAnalysisManagerModuleProxy>(M).getManager();
     BlockFrequencyInfo *CallerBFI = nullptr;
     if (Dispatcher->getEntryCount()) {
       CallerBFI = &FAM.getResult<BlockFrequencyAnalysis>(*Caller);
@@ -175,7 +179,7 @@ PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
       if (!PSI.getProfileCount(*CB, CallerBFI))
         continue;
     }
-    InlineFunctionInfo IFI(nullptr, &PSI, CallerBFI);
+    InlineFunctionInfo IFI(GetAssumptionCache, &PSI, CallerBFI);
     if (!InlineFunction(*CB, IFI).isSuccess())
       continue;
     FAM.invalidate(*Caller, PreservedAnalyses::none());
@@ -196,6 +200,6 @@ PreservedAnalyses PPDispatchPass::run(Module &M, ModuleAnalysisManager &AM) {
     }
   }
   for (Function *F : ForwardTagsIn)
-    forwardTagLoads(*F);
+    forwardTagLoads(*F, FAM);
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
