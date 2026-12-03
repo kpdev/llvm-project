@@ -4,6 +4,7 @@
 // RUN: %clang -O2 -fuse-ld=lld -no-pie %s -o %t && %t
 // RUN: %clang -O2 -fuse-ld=lld -no-pie -mllvm -pp-guarded-dispatch=false -mllvm -pp-forward-tags=false %s -o %t.off && %t.off
 // RUN: %clang -O2 -fuse-ld=lld -no-pie -DREMOTE %s %S/Inputs/pp-guarded-dispatch-handler.c -o %t.remote && %t.remote
+// RUN: %clang -O1 -Rpass=pp-dispatch -Rpass-missed=pp-dispatch -S -emit-llvm %s -o %t.ll 2>&1 | FileCheck %s --check-prefix=REMARK
 
 #include <stdlib.h>
 
@@ -26,6 +27,9 @@ static Family.first *next(Family.first *p) {
 }
 
 // CodeGen only emits the candidate; the LLVM pipeline promotes the call.
+// REMARK-DAG: remark: inlined PP dispatcher __pp_mm_2_Compute
+// REMARK-DAG: remark: guarded PP call to inlineable handler __pp_mm_2_Compute__pp_struct_Family__first__pp_struct_Family__second__pp_spec
+// REMARK-DAG: remark: {{.*}}noinline{{.*}}
 // RAW-LABEL: define{{.*}} i32 @known(
 // RAW: call i32 @__pp_mm_2_Compute({{.*}}!pp.call.candidate ![[CANDIDATE:[0-9]+]]
 // PIPELINE-LABEL: define{{.*}} i32 @known(

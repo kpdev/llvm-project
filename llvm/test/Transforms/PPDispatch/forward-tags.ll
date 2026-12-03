@@ -2,9 +2,16 @@
 ; RUN: opt -passes='pp-dispatch,pp-dispatch' -pp-guarded-dispatch=false -S -verify-each %s | FileCheck %s --check-prefix=FORWARD --implicit-check-not='!pp.call.candidate' --implicit-check-not='icmp eq ptr'
 ; RUN: opt -passes=pp-dispatch -pp-forward-tags=false -S -verify-each %s | FileCheck %s --check-prefix=OFF --implicit-check-not='!pp.call.candidate'
 ; RUN: opt -passes=pp-dispatch -pp-guarded-dispatch=false -pp-forward-tags=false -S -verify-each %s | FileCheck %s --check-prefix=OFF --implicit-check-not='!pp.call.candidate'
+; RUN: opt -passes=pp-dispatch -pp-guarded-dispatch=false -pass-remarks=pp-dispatch -pass-remarks-missed=pp-dispatch -disable-output %s 2>&1 | FileCheck %s --check-prefix=REMARK
 ;
 ; An empty candidate represents a partial tuple. Inline to reuse actual stores,
 ; but keep the dynamic coordinate and table lookup, never a guessed direct call.
+;
+; Forwarding diagnostics must distinguish a proven store from a clobber and
+; from an ambiguous predecessor. Caller traversal order is unspecified.
+; REMARK-DAG: remark: {{.*}}forwarded a stored value to a PP tag load
+; REMARK-DAG: remark: {{.*}}intervening write may clobber the tag
+; REMARK-DAG: remark: {{.*}}tag search stopped at a control-flow merge
 
 %Family = type { i32, i32, i32 }
 %Concrete = type { %Family }
