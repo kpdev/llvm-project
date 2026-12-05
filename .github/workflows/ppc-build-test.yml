@@ -1,4 +1,4 @@
-name: PPC extension build and focused tests
+name: PPC extension build and regression tests
 
 on:
   push:
@@ -74,8 +74,5 @@ jobs:
       - name: Build Clang and FileCheck
         run: cmake --build build --target clang FileCheck --parallel 2
 
-      - name: Run PPC regression tests
-        run: |
-          build/bin/llvm-lit -sv \
-            clang/test/CodeGen/pp-base.c \
-            clang/test/CodeGen/pp-linked.c
+      - name: Run complete PPC CodeGen test list
+        run: python3 clang/test/CodeGen/check_all.py
