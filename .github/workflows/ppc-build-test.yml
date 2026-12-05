@@ -1,0 +1,81 @@
+name: PPC extension build and focused tests
+
+on:
+  push:
+    branches:
+      - pp-extension-v21.1.8
+      - ci/ppc-build-test
+  pull_request:
+    branches:
+      - pp-extension-v21.1.8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ppc-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build Clang and run PPC regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ccache \
+            cmake \
+            ninja-build \
+            python3 \
+            python3-dev \
+            zlib1g-dev \
+            libxml2-dev \
+            libedit-dev \
+            libncurses-dev \
+            libzstd-dev
+
+      - name: Cache compiler objects
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ${{ runner.os }}-ppc-${{ github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-ppc-${{ github.ref_name }}-
+            ${{ runner.os }}-ppc-
+
+      - name: Configure LLVM and Clang
+        run: |
+          cmake -G Ninja \
+            -S llvm \
+            -B build \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_COMPILER=gcc \
+            -DCMAKE_CXX_COMPILER=g++ \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_SHARED_LIBS=ON \
+            -DLLVM_ENABLE_PROJECTS=clang \
+            -DLLVM_TARGETS_TO_BUILD=X86 \
+            -DLLVM_ENABLE_ASSERTIONS=ON \
+            -DLLVM_BUILD_TESTS=ON \
+            -DLLVM_INCLUDE_TESTS=ON \
+            -DCLANG_INCLUDE_TESTS=ON \
+            -DLLVM_OPTIMIZED_TABLEGEN=ON \
+            -DLLVM_CCACHE_BUILD=ON
+
+      - name: Build Clang and FileCheck
+        run: cmake --build build --target clang FileCheck --parallel 2
+
+      - name: Run PPC regression tests
+        run: |
+          build/bin/llvm-lit -sv \
+            clang/test/CodeGen/pp-base.c \
+            clang/test/CodeGen/pp-linked.c
