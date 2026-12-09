@@ -12,7 +12,7 @@
 // RUN: %clang -fPIC -c %S/Inputs/Triangle.c -o %t.dir/Triangle.o
 // RUN: %clang -fPIC -c %s -o %t.dir/pp-linked.o
 // RUN: %clang -shared -fuse-ld=lld -Wl,-z,relro %t.dir/Figure.o %t.dir/Triangle.o %t.dir/pp-linked.o -o %t.dir/libpppic.so
-// RUN: %clang %S/Inputs/pp-pic-driver.c -L%t.dir -lpppic -Wl,-rpath,%t.dir -o %t.pic.out
+// RUN: %clang -fPIE -pie -fuse-ld=lld %S/Inputs/pp-pic-driver.c -L%t.dir -lpppic -Wl,-rpath,%t.dir -o %t.pic.out
 // RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
 // RUN: %llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
 // RUN: %llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
