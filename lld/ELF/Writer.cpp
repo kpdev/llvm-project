@@ -16,6 +16,7 @@
 #include "LinkerScript.h"
 #include "MapFile.h"
 #include "OutputSections.h"
+#include "PPTable.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
@@ -1881,6 +1882,11 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
 
   demoteSymbolsAndComputeIsPreemptible(ctx);
 
+  // PP dispatch-table relocations depend on final symbol preemptibility and
+  // must be queued before .rela.dyn is merged and finalized.
+  for (PPTableSection *ppTable : ctx.in.ppTables)
+    ppTable->finalizeRelocations();
+
   if (ctx.arg.copyRelocs && ctx.arg.discard != DiscardPolicy::None)
     markUsedLocalSymbols<ELFT>(ctx);
   demoteAndCopyLocalSymbols(ctx);
@@ -2148,6 +2154,11 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
   //    sometimes using forward symbol declarations. We want to set the correct
   //    values. They also might change after adding the thunks.
   finalizeAddressDependentContent();
+
+  // Check that the final section layout preserves the tag numbering used when
+  // the PIC table relocations were planned.
+  for (PPTableSection *ppTable : ctx.in.ppTables)
+    ppTable->verifyFinalLayout();
 
   // All information needed for OutputSection part of Map file is available.
   if (errCount(ctx))
