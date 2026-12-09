@@ -75,7 +75,7 @@ bool PPTableSection::isNeeded() const { return !desc.specsStartNames.empty(); }
 // relocations only after LLD has computed symbol preemptibility, but before
 // the dynamic relocation sections are finalized.
 void PPTableSection::finalizeRelocations() {
-  if (!ctx.arg.isPic)
+  if (!ctx.arg.isPic || !isNeeded())
     return;
   if (ctx.arg.emachine != EM_X86_64) {
     Err(ctx) << name
