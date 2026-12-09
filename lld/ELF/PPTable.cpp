@@ -60,7 +60,8 @@ static void forEachMarker(const InputSectionBase *sec, Fn fn) {
 PPTableSection::PPTableSection(Ctx &ctx, StringRef fnName, PPDesc desc,
                                std::vector<PPImplRecord> records)
     : SyntheticSection(ctx, ctx.saver.save("pp_table_" + fnName),
-                       ctx.arg.isPic ? SHT_NOBITS : SHT_PROGBITS,
+                       (ctx.arg.isPic && ctx.arg.emachine == EM_X86_64) ? SHT_NOBITS
+                                                      : SHT_PROGBITS,
                        SHF_ALLOC | SHF_WRITE, ctx.arg.wordsize),
       desc(std::move(desc)), records(std::move(records)) {}
 
@@ -76,6 +77,11 @@ bool PPTableSection::isNeeded() const { return !desc.specsStartNames.empty(); }
 void PPTableSection::finalizeRelocations() {
   if (!ctx.arg.isPic)
     return;
+  if (ctx.arg.emachine != EM_X86_64) {
+    Err(ctx) << name
+             << ": PIC dispatch tables are currently supported only on x86-64";
+    return;
+  }
   if (!ctx.mainPart->relaDyn) {
     Err(ctx) << name << ": missing .rela.dyn for position-independent output";
     return;
