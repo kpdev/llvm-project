@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - pp-extension-v21.1.8
+      - pp-extension-x86_64-elf-pic
       - ci/ppc-build-test
       - ci/enable-lld-for-ppc-tests
   pull_request:
