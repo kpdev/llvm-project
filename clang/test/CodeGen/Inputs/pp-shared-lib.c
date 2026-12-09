@@ -1,6 +1,6 @@
-#include "pp-linked-figure.h"
 #include <stdio.h>
 
+struct Figure{}<>;
 struct S1{};
 struct S2{};
 
