@@ -124,9 +124,9 @@ void PPTableSection::finalizeRelocations() {
       auto output = Err(ctx);
       output << "duplicate handler for ";
       printCell(output, tags, specNames);
-      output << "\\n>>> defined at ";
+      output << "\n>>> defined at ";
       printHandlerSrc(output, cellOwner[*index]->handler);
-      output << "\\n>>> defined at ";
+      output << "\n>>> defined at ";
       printHandlerSrc(output, record.handler);
       continue;
     }
