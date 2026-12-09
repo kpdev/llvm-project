@@ -16,7 +16,7 @@
 // RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
 // RUN: %llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
 // RUN: %llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
-// RUN: %llvm-readelf --program-headers --section-mapping %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-RELRO
+// RUN: %llvm-readobj --elf-output-style=GNU --program-headers --section-mapping %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-RELRO
 
 #include "Inputs/pp-linked-figure.h"
 #include "Inputs/pp-linked-triangle.h"
