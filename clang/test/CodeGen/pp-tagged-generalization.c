@@ -73,8 +73,7 @@ void foo()
 {
 // CHECK-IR: %pp_head = getelementptr inbounds %struct.__pp_struct_Figure__t0, ptr %ttt, i32 0, i32 0
 // CHECK-IR: %pp_spec_type = getelementptr inbounds %struct.Figure, ptr %pp_head, i32 0, i32 1
-// CHECK-IR: %global_spec_tag = load i32, ptr @__pp_tag___pp_struct_Figure__t0, align 4
-// CHECK-IR: store i32 %global_spec_tag, ptr %pp_spec_type, align 4
+// CHECK-IR: store i32 ptrtoint (ptr @__pp_tagval___pp_struct_Figure__t0 to i32), ptr %pp_spec_type, align 4
     struct Figure.t0 ttt;
 }
 

@@ -13,7 +13,7 @@ void printCircle()
 
     printf("FigCircle: %d %u\n", fc.@r, fc.color);
     printf("Circle tags check: [%d]\n",
-        (int)(fc.__pp_specialization_type == __pp_tag___pp_struct_Figure__Circle));
+        (int)(fc.__pp_specialization_type == 1));
 }
 
 void printRectangle()
@@ -25,7 +25,7 @@ void printRectangle()
 
     printf("FigRect: %d %d %u\n", fr.@w, fr.@h, fr.color);
     printf("Rectangle tags check: [%d]\n",
-        (int)(fr.__pp_specialization_type == __pp_tag___pp_struct_Figure__Rectangle));
+        (int)(fr.__pp_specialization_type == 2));
 }
 
 void PrintFigure<struct Figure* f>()
