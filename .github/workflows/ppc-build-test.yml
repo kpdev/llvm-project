@@ -73,7 +73,7 @@ jobs:
             -DLLVM_CCACHE_BUILD=ON
 
       - name: Build Clang, LLD and FileCheck
-        run: cmake --build build --target clang lld FileCheck count not llvm-config --parallel 2
+        run: cmake --build build --target clang lld FileCheck count not llvm-config llvm-readobj --parallel 2
 
       - name: Run complete PPC CodeGen test list
         run: python3 clang/test/CodeGen/check_all.py
