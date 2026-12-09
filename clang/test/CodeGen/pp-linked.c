@@ -15,6 +15,7 @@
 // RUN: %clang %S/Inputs/pp-pic-driver.c -L%t.dir -lpppic -Wl,-rpath,%t.dir -o %t.pic.out
 // RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
 // RUN: %llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
+// RUN: %llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
 
 #include "Inputs/pp-linked-figure.h"
 #include "Inputs/pp-linked-triangle.h"
@@ -166,3 +167,4 @@ int main()
 // CHECK-PIC-ELF: Type: SHT_NOBITS
 // CHECK-PIC-ELF: R_X86_64_RELATIVE
 // CHECK-PIC-ELF: R_X86_64_64
+// CHECK-PIC-DYNAMIC-NOT: TEXTREL
