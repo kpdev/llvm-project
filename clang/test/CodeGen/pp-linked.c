@@ -16,7 +16,7 @@
 // RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
 // RUN: %llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
 // RUN: %llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
-// RUN: %llvm-readobj --elf-output-style=GNU --program-headers --section-mapping %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-RELRO
+// RUN: %llvm-readobj --elf-output-style=GNU --program-headers --section-mapping %t.dir/libpppic.so | %python %S/Inputs/check-pp-pic-relro.py
 
 #include "Inputs/pp-linked-figure.h"
 #include "Inputs/pp-linked-triangle.h"
@@ -169,6 +169,3 @@ int main()
 // CHECK-PIC-ELF: R_X86_64_RELATIVE
 // CHECK-PIC-ELF: R_X86_64_64
 // CHECK-PIC-DYNAMIC-NOT: TEXTREL
-// CHECK-PIC-RELRO: GNU_RELRO
-// CHECK-PIC-RELRO: Section to Segment mapping:
-// CHECK-PIC-RELRO: {{.*}}pp_table_PrintFigure
