@@ -1,26 +1,28 @@
-// RUN: %clang %S/Inputs/pp-shared-lib.c -shared -fPIC -o %T/libmylib.so
-// RUN: %clang %s -o %t.out -L%T -lmylib -Wl,-rpath=%T
+// RUN: %clang -no-pie -fuse-ld=lld %S/Inputs/pp-shared-lib.c %s -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
-
 
 #include <stdio.h>
 
-extern void mylib_show_glob(void);
+int mylib_s1_tag(void);
+int mylib_s2_tag(void);
+int mylib_spec_count(void);
 
 struct Figure{}<>;
 struct S3{};
 struct Figure + <struct S3;>;
 
-void main_show_glob(void) {
-    printf("[Main] Value: %d, Address: %p\n",
-            __pp_tags_Figure, &__pp_tags_Figure);
-}
-
 int main(void) {
-    // CHECK-RT: [Lib] Value: 3, Address: [[ADDR:0x[0-9a-f]+]]
-    mylib_show_glob();
-    // Value and Address are the same for lib and main:
-    // CHECK-RT: [Main] Value: 3, Address: [[ADDR]]
-    main_show_glob();
+    // The tag numbering and specialization list must be consistent across TUs.
+    // CHECK-RT: [Lib] S1 tag: 1
+    // CHECK-RT-NEXT: [Lib] S2 tag: 2
+    // CHECK-RT-NEXT: [Main] S3 tag: 3
+    // CHECK-RT-NEXT: [Lib] specialization count: 4
+    // CHECK-RT-NEXT: [Main] specialization count: 4
+    printf("[Lib] S1 tag: %d\n", mylib_s1_tag());
+    printf("[Lib] S2 tag: %d\n", mylib_s2_tag());
+    struct Figure.S3 s3;
+    printf("[Main] S3 tag: %d\n", s3.__pp_specialization_type);
+    printf("[Lib] specialization count: %d\n", mylib_spec_count());
+    printf("[Main] specialization count: %d\n", get_spec_size(Figure));
     return 0;
 }
