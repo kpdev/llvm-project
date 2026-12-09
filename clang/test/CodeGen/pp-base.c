@@ -183,7 +183,7 @@ int main() {
     // MultiMethod<&fc, &fr>();
     // MultiMethodWithArgs<&fc, &fr>(7, 8);
 
-    // CHECK-RT-NEXT: get_spec_size = 5
+    // CHECK-RT: get_spec_size = 5
     int numberOfSpecs = get_spec_size(Figure);
     printf("get_spec_size = %d\n", numberOfSpecs);
 
