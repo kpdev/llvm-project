@@ -46,6 +46,12 @@ public:
   size_t getSize() const override;
   bool isNeeded() const override;
 
+  // Queue dynamic relocations for PIC dispatch-table cells after symbol
+  // preemptibility has been computed.
+  void finalizeRelocations();
+  // Validate the final specialization layout after addresses have converged.
+  void verifyFinalLayout() const;
+
 private:
   PPDesc desc;
   std::vector<PPImplRecord> records;
@@ -56,6 +62,8 @@ private:
   resolveSpecNames(ArrayRef<uint64_t> startVAs) const;
   std::optional<uint64_t> computeCellIndex(const PPImplRecord &record,
                                            ArrayRef<uint64_t> startVAs) const;
+  std::optional<uint64_t>
+  computeCellIndexFromSectionOrder(const PPImplRecord &record) const;
   std::vector<uint64_t> decodeCellIndex(uint64_t index) const;
   void writeCell(uint8_t *buf, uint64_t index, uint64_t va) const;
   void fillEmptyCells(uint8_t *buf,
