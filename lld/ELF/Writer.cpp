@@ -632,7 +632,7 @@ static bool isRelroSection(Ctx &ctx, const OutputSection *sec) {
 
   // PPC dispatch tables are initialized by the dynamic linker and are
   // immutable afterwards, so protect them with RELRO when requested.
-  if (s.starts_with("pp_table_"))
+  if (ctx.arg.isPic && s.starts_with("pp_table_"))
     return true;
 
   bool abiAgnostic = s == ".data.rel.ro" || s == ".bss.rel.ro" ||
