@@ -99,7 +99,15 @@ void PPTableSection::finalizeRelocations() {
   std::vector<const PPImplRecord *> cellOwner(desc.tableSize, nullptr);
   auto addCellRelocation = [&](uint64_t index, const PPSymRef &handler) {
     uint64_t offset = index * ctx.arg.wordsize;
-    if (handler.sym->isPreemptible) {
+    if (handler.sym->isGnuIFunc()) {
+      // With -z ifunc-noplt, a non-preemptible IFUNC remains an IFUNC
+      // symbol after postScanRelocations. Let the dynamic loader invoke its
+      // resolver through a symbol-based relocation.
+      handler.sym->isExported = true;
+      ctx.mainPart->relaDyn->addSymbolReloc(
+          ctx.target->symbolicRel, *this, offset, *handler.sym,
+          handler.addend);
+    } else if (handler.sym->isPreemptible) {
       // Preserve ELF symbol lookup and interposition for default-visible
       // handlers.
       ctx.mainPart->relaDyn->addSymbolReloc(
@@ -770,6 +778,18 @@ template <class ELFT> void elf::createPPTables(Ctx &ctx) {
     if (impl != ppSections.impls.end()) {
       records = collectImplRecords<ELFT>(ctx, impl->second, numSpecs);
     }
+
+    // PP-table entries are direct function-address references. Mark IFUNC
+    // handlers before postScanRelocations so LLD creates their canonical PLT
+    // entries (and the associated IRELATIVE relocations).
+    auto markIfuncHandler = [](Symbol *sym) {
+      if (sym && sym->isGnuIFunc())
+        sym->setFlags(HAS_DIRECT_RELOC);
+    };
+    markIfuncHandler(descInfo.defaultHandler.sym);
+    for (const PPImplRecord &record : records)
+      markIfuncHandler(record.handler.sym);
+
     if (records.empty() && descInfo.defaultHandler.sym == nullptr) {
       auto warn = Warn(ctx);
       warn << "no handlers for " << name << "\n>>> declared in ";
