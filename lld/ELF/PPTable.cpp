@@ -677,7 +677,6 @@ static void defineTagValues(Ctx &ctx, const PPInputs &inputs) {
 }
 
 template <class ELFT> void elf::createPPTables(Ctx &ctx) {
-  // TODO: если pp_desc_<Fn> встречается дважды, будут созданы две таблицы
   PPInputs ppSections = collectPPSections(ctx);
   if (errCount(ctx))
     return;
