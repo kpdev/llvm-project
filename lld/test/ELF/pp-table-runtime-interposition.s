@@ -2,10 +2,10 @@
 # RUN: llvm-mc -filetype=obj -triple=x86_64-unknown-linux %S/Inputs/pp-table-runtime-interposition-dso.s -o %t.dso.o
 # RUN: llvm-mc -filetype=obj -triple=x86_64-unknown-linux %s -o %t.exe.o
 # RUN: ld.lld -shared --soname=libpp-table-runtime.so %t.dso.o -o %t.so
-# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.so -o %t.interpose
+# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.so -o %t.interpose -e pp_start
 # RUN: %t.interpose
 # RUN: ld.lld -shared -Bsymbolic --soname=libpp-table-runtime-symbolic.so %t.dso.o -o %t.symbolic.so
-# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.symbolic.so -o %t.symbolic
+# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.symbolic.so -o %t.symbolic -e pp_start_symbolic
 # RUN: %t.symbolic
 
 # Execute the actual dynamic-loader path. The first executable checks that a
@@ -26,26 +26,25 @@ pp_start:
   call pp_get_table_cell@PLT
   leaq pp_default_handler(%rip), %rdx
   cmpq %rdx, %rax
-  jne .Lsymbolic_check
+  jne .Lfail
   xorl %edi, %edi
   jmp .Lexit
+.size pp_start, .-pp_start
 
-.Lsymbolic_check:
-  call pp_get_local_handler@PLT
-  cmpq %rax, %rax
-  # The symbolic variant must match the DSO-local handler; the interposable
-  # variant must not. Distinguish the two expected outcomes by comparing the
-  # table cell against both candidate addresses.
-  movq %rax, %rdx
+.globl pp_start_symbolic
+.type pp_start_symbolic,@function
+pp_start_symbolic:
   call pp_get_table_cell@PLT
-  cmpq %rdx, %rax
+  movq %rax, %rbx
+  call pp_get_local_handler@PLT
+  cmpq %rax, %rbx
   jne .Lfail
-  movl $1, %edi
+  xorl %edi, %edi
   jmp .Lexit
+.size pp_start_symbolic, .-pp_start_symbolic
 
 .Lfail:
-  movl $2, %edi
+  movl $1, %edi
 .Lexit:
   movl $60, %eax
   syscall
-.size pp_start, .-pp_start
