@@ -744,6 +744,8 @@ template <class ELFT> void elf::createPPTables(Ctx &ctx) {
   if (errCount(ctx))
     return;
   defineTagValues(ctx, ppSections);
+  if (errCount(ctx))
+    return;
   DenseMap<StringRef, const InputSectionBase *> descSectionsByName;
   for (const InputSectionBase *is : ppSections.descSections) {
     StringRef name = is->name;
