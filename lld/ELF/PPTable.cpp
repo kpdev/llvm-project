@@ -4,6 +4,7 @@
 #include "InputSection.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
+#include "SyntheticSections.h"
 #include "Symbols.h"
 #include "Target.h"
 #include "llvm/ADT/StringRef.h"
@@ -59,7 +60,10 @@ static void forEachMarker(const InputSectionBase *sec, Fn fn) {
 
 PPTableSection::PPTableSection(Ctx &ctx, StringRef fnName, PPDesc desc,
                                std::vector<PPImplRecord> records)
-    : SyntheticSection(ctx, ctx.saver.save("pp_table_" + fnName), SHT_PROGBITS,
+    : SyntheticSection(ctx, ctx.saver.save("pp_table_" + fnName),
+                       (ctx.arg.isPic && ctx.arg.emachine == EM_X86_64)
+                           ? SHT_NOBITS
+                           : SHT_PROGBITS,
                        SHF_ALLOC | SHF_WRITE, ctx.arg.wordsize),
       desc(std::move(desc)), records(std::move(records)) {}
 
@@ -69,11 +73,96 @@ size_t PPTableSection::getSize() const {
 
 bool PPTableSection::isNeeded() const { return !desc.specsStartNames.empty(); }
 
-void PPTableSection::writeTo(uint8_t *buf) {
-  if (ctx.arg.isPic) {
-    Err(ctx) << name << ": position-independent output is not supported";
+// PIC table cells are initialized by the dynamic loader. Queue their
+// relocations only after LLD has computed symbol preemptibility, but before
+// the dynamic relocation sections are finalized.
+void PPTableSection::finalizeRelocations() {
+  if (!ctx.arg.isPic || !isNeeded())
+    return;
+  if (ctx.arg.emachine != EM_X86_64) {
+    Err(ctx) << name
+             << ": PIC dispatch tables are currently supported only on x86-64";
     return;
   }
+  if (!ctx.mainPart->relaDyn) {
+    Err(ctx) << name << ": missing .rela.dyn for position-independent output";
+    return;
+  }
+
+  std::vector<std::vector<StringRef>> specNames(desc.specsNames.size());
+  for (size_t axis = 0; axis < desc.specsNames.size(); ++axis)
+    for (const PPSpecNames &specs : desc.specsNames[axis])
+      specNames[axis].insert(specNames[axis].end(), specs.names.begin(),
+                             specs.names.end());
+
+  std::vector<const PPImplRecord *> cellOwner(desc.tableSize, nullptr);
+  auto addCellRelocation = [&](uint64_t index, const PPSymRef &handler) {
+    uint64_t offset = index * ctx.arg.wordsize;
+    if (handler.sym->isPreemptible) {
+      // Preserve ELF symbol lookup and interposition for default-visible
+      // handlers.
+      ctx.mainPart->relaDyn->addSymbolReloc(
+          ctx.target->symbolicRel, *this, offset, *handler.sym,
+          handler.addend);
+    } else {
+      // A locally bound handler can be fixed up by adding the DSO load bias.
+      ctx.mainPart->relaDyn->addRelativeReloc(
+          ctx.target->relativeRel, *this, offset, *handler.sym,
+          handler.addend, ctx.target->symbolicRel, R_ABS);
+    }
+  };
+
+  for (const PPImplRecord &record : records) {
+    if (!record.handler.sym) {
+      Err(ctx) << name << ": record without handler";
+      continue;
+    }
+    auto index = computeCellIndexFromSectionOrder(record);
+    if (!index)
+      continue;
+    if (cellOwner[*index]) {
+      std::vector<uint64_t> tags = decodeCellIndex(*index);
+      auto output = Err(ctx);
+      output << "duplicate handler for ";
+      printCell(output, tags, specNames);
+      output << "\n>>> defined at ";
+      printHandlerSrc(output, cellOwner[*index]->handler);
+      output << "\n>>> defined at ";
+      printHandlerSrc(output, record.handler);
+      continue;
+    }
+    cellOwner[*index] = &record;
+    addCellRelocation(*index, record.handler);
+  }
+
+  if (desc.defaultHandler.sym) {
+    for (size_t i = 0; i < cellOwner.size(); ++i)
+      if (!cellOwner[i])
+        addCellRelocation(i, desc.defaultHandler);
+  } else if (!records.empty() && !errCount(ctx)) {
+    for (size_t i = 0; i < cellOwner.size(); ++i) {
+      if (cellOwner[i])
+        continue;
+      std::vector<uint64_t> tags = decodeCellIndex(i);
+      auto output = Err(ctx);
+      output << "no handler for ";
+      printCell(output, tags, specNames);
+    }
+  }
+}
+
+void PPTableSection::verifyFinalLayout() const {
+  if (!ctx.arg.isPic)
+    return;
+  auto startVAs = resolveStartVAs();
+  if (startVAs)
+    verifyTagValues(*startVAs);
+}
+
+void PPTableSection::writeTo(uint8_t *buf) {
+  // SHT_NOBITS PIC tables are populated by the dynamic loader.
+  if (ctx.arg.isPic)
+    return;
 
   auto startVAs = resolveStartVAs();
   if (!startVAs)
@@ -248,6 +337,58 @@ PPTableSection::computeCellIndex(const PPImplRecord &record,
       return std::nullopt;
     }
     index = index * desc.specsSizes[axis] + tag;
+  }
+  return index;
+}
+
+std::optional<uint64_t>
+PPTableSection::computeCellIndexFromSectionOrder(
+    const PPImplRecord &record) const {
+  uint64_t index = 0;
+  const uint64_t recordSize = specRecordSize(ctx);
+  for (size_t axis = 0; axis < desc.specsStartNames.size(); ++axis) {
+    if (axis >= record.markers.size() || !record.markers[axis].sym) {
+      Err(ctx) << name << ": handler "
+               << (record.handler.sym ? record.handler.sym->getName()
+                                       : StringRef("<unknown>"))
+               << " has no marker for axis " << axis;
+      return std::nullopt;
+    }
+
+    const PPSymRef &marker = record.markers[axis];
+    auto *defined = dyn_cast<Defined>(marker.sym);
+    auto *markerSection =
+        defined ? dyn_cast_or_null<InputSectionBase>(defined->section)
+                : nullptr;
+    if (!markerSection) {
+      Err(ctx) << name << ": marker " << marker.sym->getName()
+               << " is not defined in an input section";
+      return std::nullopt;
+    }
+
+    uint64_t base = 0;
+    std::optional<uint64_t> tag;
+    for (const PPSpecNames &specs : desc.specsNames[axis]) {
+      if (specs.section == markerSection) {
+        uint64_t markerOffset = defined->value + marker.addend;
+        if (markerOffset % recordSize != 0) {
+          Err(ctx) << name << ": marker " << marker.sym->getName()
+                   << " does not point to the beginning of a record in "
+                   << desc.specsStartNames[axis];
+          return std::nullopt;
+        }
+        tag = base + markerOffset / recordSize;
+        break;
+      }
+      base += specs.section->getSize() / recordSize;
+    }
+
+    if (!tag || *tag >= desc.specsSizes[axis]) {
+      Err(ctx) << name << ": marker " << marker.sym->getName()
+               << " is not in " << desc.specsStartNames[axis];
+      return std::nullopt;
+    }
+    index = index * desc.specsSizes[axis] + *tag;
   }
   return index;
 }

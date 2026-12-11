@@ -105,6 +105,7 @@ tools = [
     "llvm-lto",
     "llvm-lto2",
     "llvm-profdata",
+    "llvm-readobj",
     "llvm-readtapi",
     ToolSubst(
         "%clang_extdef_map",

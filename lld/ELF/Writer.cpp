@@ -16,6 +16,7 @@
 #include "LinkerScript.h"
 #include "MapFile.h"
 #include "OutputSections.h"
+#include "PPTable.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
@@ -629,6 +630,11 @@ static bool isRelroSection(Ctx &ctx, const OutputSection *sec) {
   // magic section names.
   StringRef s = sec->name;
 
+  // PPC dispatch tables are initialized by the dynamic linker and are
+  // immutable afterwards, so protect them with RELRO when requested.
+  if (ctx.arg.isPic && s.starts_with("pp_table_"))
+    return true;
+
   bool abiAgnostic = s == ".data.rel.ro" || s == ".bss.rel.ro" ||
                      s == ".ctors" || s == ".dtors" || s == ".jcr" ||
                      s == ".eh_frame" || s == ".fini_array" ||
@@ -662,6 +668,7 @@ enum RankFlags {
   RF_NOT_RELRO = 1 << 8,
   RF_NOT_TLS = 1 << 7,
   RF_BSS = 1 << 6,
+  RF_RELRO_PADDING = 1 << 5,
 };
 
 unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
@@ -755,6 +762,12 @@ unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
   // sections, place non-NOBITS sections first.
   if (osec.type == SHT_NOBITS)
     rank |= RF_BSS;
+
+  // .relro_padding must follow every section covered by PT_GNU_RELRO,
+  // including SHT_NOBITS sections. Otherwise a NOBITS RELRO section can be
+  // assigned after the padding and overlap it in the memory image.
+  if (ctx.in.relroPadding && &osec == ctx.in.relroPadding->getParent())
+    rank |= RF_BSS | RF_RELRO_PADDING;
 
   // Some architectures have additional ordering restrictions for sections
   // within the same PT_LOAD.
@@ -1881,6 +1894,11 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
 
   demoteSymbolsAndComputeIsPreemptible(ctx);
 
+  // PP dispatch-table relocations depend on final symbol preemptibility and
+  // must be queued before .rela.dyn is merged and finalized.
+  for (PPTableSection *ppTable : ctx.in.ppTables)
+    ppTable->finalizeRelocations();
+
   if (ctx.arg.copyRelocs && ctx.arg.discard != DiscardPolicy::None)
     markUsedLocalSymbols<ELFT>(ctx);
   demoteAndCopyLocalSymbols(ctx);
@@ -2148,6 +2166,11 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
   //    sometimes using forward symbol declarations. We want to set the correct
   //    values. They also might change after adding the thunks.
   finalizeAddressDependentContent();
+
+  // Check that the final section layout preserves the tag numbering used when
+  // the PIC table relocations were planned.
+  for (PPTableSection *ppTable : ctx.in.ppTables)
+    ppTable->verifyFinalLayout();
 
   // All information needed for OutputSection part of Map file is available.
   if (errCount(ctx))

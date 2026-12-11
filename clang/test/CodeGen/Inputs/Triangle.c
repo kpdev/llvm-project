@@ -14,6 +14,7 @@ void printTriangle()
         (int)(ft.__pp_specialization_type == 3));
 }
 
+__attribute__((visibility("hidden")))
 void PrintFigure<struct Figure.Triangle *p>() {
     struct Figure.Triangle t = *p;
     printf(">>> Triangle: color = %d, a = %d, b = %d, c = %d\n",

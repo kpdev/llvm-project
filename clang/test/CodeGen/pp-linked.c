@@ -5,6 +5,19 @@
 // RUN: %clang -no-pie -fuse-ld=lld %t.f.o %t.t.o %t.a.o -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
 
+// Build a real PIC shared object from three translation units, then exercise
+// its dispatch table from a separate executable.
+// RUN: mkdir -p %t.dir
+// RUN: %clang -fPIC -c %S/Inputs/Figure.c -o %t.dir/Figure.o
+// RUN: %clang -fPIC -c %S/Inputs/Triangle.c -o %t.dir/Triangle.o
+// RUN: %clang -fPIC -c %s -o %t.dir/pp-linked.o
+// RUN: %clang -shared -fuse-ld=lld -Wl,-z,relro %t.dir/Figure.o %t.dir/Triangle.o %t.dir/pp-linked.o -o %t.dir/libpppic.so
+// RUN: %clang -fPIE -pie -fuse-ld=lld %S/Inputs/pp-pic-driver.c -L%t.dir -lpppic -Wl,-rpath,%t.dir -o %t.pic.out
+// RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
+// RUN: llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
+// RUN: llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
+// RUN: llvm-readobj --elf-output-style=GNU --program-headers --section-mapping %t.dir/libpppic.so | %python %S/Inputs/check-pp-pic-relro.py
+
 #include "Inputs/pp-linked-figure.h"
 #include "Inputs/pp-linked-triangle.h"
 #include <stdio.h>
@@ -49,6 +62,19 @@ struct Decorator {
 
 struct Simple + < struct Decorator;> ;
 struct Simple + < struct Circle;> ;
+
+// Called by the executable-side driver after this file is linked into a DSO.
+void pp_pic_run_dispatch(void) {
+    struct Figure.Circle fc;
+    PrintFigure<&fc>();
+
+    struct Figure.Triangle ft;
+    ft.color = 123;
+    ft.@a = 1;
+    ft.@b = 2;
+    ft.@c = 3;
+    PrintFigure<&ft>();
+}
 
 int main()
 {
@@ -135,3 +161,12 @@ int main()
 
     return 0;
 }
+
+// CHECK-PIC: PrintFigure Default body
+// CHECK-PIC-NEXT: >>> Triangle: color = 123, a = 1, b = 2, c = 3
+// CHECK-PIC-ELF: Name: pp_table_PrintFigure
+// CHECK-PIC-ELF: Type: SHT_NOBITS
+// CHECK-PIC-ELF: R_X86_64_RELATIVE
+// CHECK-PIC-ELF: R_X86_64_64
+// CHECK-PIC-DYNAMIC: DynamicSection
+// CHECK-PIC-DYNAMIC-NOT: TEXTREL
