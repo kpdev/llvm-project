@@ -15,6 +15,7 @@
 // RUN: %clang -fPIE -pie -fuse-ld=lld %S/Inputs/pp-pic-driver.c -L%t.dir -lpppic -Wl,-rpath,%t.dir -o %t.pic.out
 // RUN: %t.pic.out | FileCheck %s --check-prefix=CHECK-PIC
 // RUN: llvm-readobj --sections --relocations %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-ELF
+// RUN: llvm-readobj --sections --relocations %t.pic.out | FileCheck %s --check-prefix=CHECK-PIE-ELF
 // RUN: llvm-readobj --dynamic-table %t.dir/libpppic.so | FileCheck %s --check-prefix=CHECK-PIC-DYNAMIC
 // RUN: llvm-readobj --elf-output-style=GNU --program-headers --section-mapping %t.dir/libpppic.so | %python %S/Inputs/check-pp-pic-relro.py
 
@@ -164,6 +165,7 @@ int main()
 
 // CHECK-PIC: PrintFigure Default body
 // CHECK-PIC-NEXT: >>> Triangle: color = 123, a = 1, b = 2, c = 3
+// CHECK-PIC-NEXT: PIE default handler
 // CHECK-PIC-NEXT: PIE global tag: 1
 // CHECK-PIC-ELF: Name: pp_table_PrintFigure
 // CHECK-PIC-ELF: Type: SHT_NOBITS
@@ -171,3 +173,6 @@ int main()
 // CHECK-PIC-ELF: R_X86_64_64
 // CHECK-PIC-DYNAMIC: DynamicSection
 // CHECK-PIC-DYNAMIC-NOT: TEXTREL
+// CHECK-PIE-ELF: Name: pp_table_PPGlobalProbe
+// CHECK-PIE-ELF: Type: SHT_NOBITS
+// CHECK-PIE-ELF: R_X86_64_RELATIVE
