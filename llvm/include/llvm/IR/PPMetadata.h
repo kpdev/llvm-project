@@ -21,6 +21,10 @@ inline constexpr StringLiteral PPCallCandidateMD = "pp.call.candidate";
 /// The marker alone does not establish that the loaded value is available.
 inline constexpr StringLiteral PPDispatchTagMD = "pp.dispatch.tag";
 
+/// Marks a load from a read-only LLD PP table indexed by the ordered object
+/// tags. Operands: implementation section name and number of axes.
+inline constexpr StringLiteral PPDispatchTableMD = "pp.dispatch.table";
+
 } // namespace llvm
 
 #endif // LLVM_IR_PPMETADATA_H

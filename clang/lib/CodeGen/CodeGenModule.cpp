@@ -7323,6 +7323,24 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
   auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
                                                        cellIdxs, "", BB);
   auto LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
+  if (getCodeGenOpts().OptimizationLevel > 0 &&
+      getTriple().isOSBinFormatELF() &&
+      getCodeGenOpts().RelocationModel == llvm::Reloc::Static) {
+    // The static PP ELF ABI reserves this symbol for LLD's immutable table.
+    // The implementation records name the exact entries independently of the
+    // numeric tags assigned at link time.
+    auto *Table = cast<llvm::GlobalVariable>(table);
+    Table->setConstant(true);
+    Table->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    Table->setDSOLocal(true);
+    llvm::Metadata *Fields[] = {
+        llvm::MDString::get(getLLVMContext(),
+                            ManglePPImplSection(DemanglePPMM(FName).first)),
+        llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(Int32Ty, Gens.ParamsList.size()))};
+    LoadElem->setMetadata(llvm::PPDispatchTableMD,
+                          llvm::MDNode::get(getLLVMContext(), Fields));
+  }
 
   SmallVector<llvm::Value *> VecArgs;
   for (auto &arg : F->args()) {
