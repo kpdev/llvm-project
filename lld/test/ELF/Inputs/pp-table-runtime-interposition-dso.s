@@ -6,6 +6,7 @@
 .globl pp_default_handler
 .type pp_default_handler,@function
 pp_default_handler:
+.Lpp_dso_handler:
   ret
 .size pp_default_handler, .-pp_default_handler
 
