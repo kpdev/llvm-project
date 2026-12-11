@@ -668,6 +668,7 @@ enum RankFlags {
   RF_NOT_RELRO = 1 << 8,
   RF_NOT_TLS = 1 << 7,
   RF_BSS = 1 << 6,
+  RF_RELRO_PADDING = 1 << 5,
 };
 
 unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
@@ -761,6 +762,12 @@ unsigned elf::getSectionRank(Ctx &ctx, OutputSection &osec) {
   // sections, place non-NOBITS sections first.
   if (osec.type == SHT_NOBITS)
     rank |= RF_BSS;
+
+  // .relro_padding must follow every section covered by PT_GNU_RELRO,
+  // including SHT_NOBITS sections. Otherwise a NOBITS RELRO section can be
+  // assigned after the padding and overlap it in the memory image.
+  if (ctx.in.relroPadding && &osec == ctx.in.relroPadding->getParent())
+    rank |= RF_BSS | RF_RELRO_PADDING;
 
   // Some architectures have additional ordering restrictions for sections
   // within the same PT_LOAD.
