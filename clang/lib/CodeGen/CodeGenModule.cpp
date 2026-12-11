@@ -7323,6 +7323,9 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
   auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
                                                        cellIdxs, "", BB);
   auto LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
+  // PIC tables use dynamic relocations and can preserve ELF interposition.
+  // The direct-dispatch proof below is restricted to the static relocation
+  // model and relies on LLD's immutable, locally resolved table contract.
   if (getCodeGenOpts().OptimizationLevel > 0 &&
       getTriple().isOSBinFormatELF() &&
       getCodeGenOpts().RelocationModel == llvm::Reloc::Static) {
