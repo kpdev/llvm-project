@@ -428,18 +428,18 @@ static void readDescSpecs(const InputFile &file, const InputSectionBase &desc,
   std::vector<bool> seen(out.specsStartNames.size() + 1, false);
   for (const RelTy &rel : rels) {
     if (rel.r_offset >= desc.getSize() || rel.r_offset % wordSize != 0) {
-      Err(file.ctx) << desc << ": relocation offset " << rel.r_offset
+      Err(file.ctx) << &desc << ": relocation offset " << rel.r_offset
                     << " is outside a pointer-sized descriptor field";
       continue;
     }
     size_t fieldNum = rel.r_offset / wordSize;
     if (fieldNum >= seen.size()) {
-      Err(file.ctx) << desc << ": relocation at offset " << rel.r_offset
+      Err(file.ctx) << &desc << ": relocation at offset " << rel.r_offset
                     << " refers to a nonexistent descriptor field";
       continue;
     }
     if (seen[fieldNum]) {
-      Err(file.ctx) << desc << ": multiple relocations for descriptor field "
+      Err(file.ctx) << &desc << ": multiple relocations for descriptor field "
                     << fieldNum;
       continue;
     }
@@ -451,13 +451,13 @@ static void readDescSpecs(const InputFile &file, const InputSectionBase &desc,
     }
     StringRef name = target.getName();
     if (!name.starts_with(startSpecsPrefix)) {
-      Err(file.ctx) << desc << ": expected a " << startSpecsPrefix
+      Err(file.ctx) << &desc << ": expected a " << startSpecsPrefix
                     << " symbol for descriptor field " << fieldNum
                     << ", but found " << name;
       continue;
     }
     if (getAddend<ELFT>(rel) != 0) {
-      Err(file.ctx) << desc << ": nonzero addend for specialization-set start "
+      Err(file.ctx) << &desc << ": nonzero addend for specialization-set start "
                     << name;
       continue;
     }
@@ -465,7 +465,7 @@ static void readDescSpecs(const InputFile &file, const InputSectionBase &desc,
   }
   for (size_t fieldNum = 1; fieldNum < seen.size(); ++fieldNum)
     if (!seen[fieldNum])
-      Err(file.ctx) << desc << ": missing relocation for descriptor field "
+      Err(file.ctx) << &desc << ": missing relocation for descriptor field "
                     << fieldNum;
 }
 
@@ -508,24 +508,24 @@ static void readImplRecords(const InputFile &file,
       out.size(), std::vector<bool>(arity + 1, false));
   for (const RelTy &rel : rels) {
     if (rel.r_offset >= implSec.getSize() || rel.r_offset % wordSize != 0) {
-      Err(file.ctx) << implSec << ": relocation offset " << rel.r_offset
+      Err(file.ctx) << &implSec << ": relocation offset " << rel.r_offset
                     << " is outside a pointer-sized implementation field";
       continue;
     }
     size_t recordNum = rel.r_offset / recordSize;
     size_t fieldNum = (rel.r_offset % recordSize) / wordSize;
     if (recordNum >= out.size()) {
-      Err(file.ctx) << implSec << ": relocation at offset " << rel.r_offset
+      Err(file.ctx) << &implSec << ": relocation at offset " << rel.r_offset
                     << " refers to a nonexistent implementation record";
       continue;
     }
     if (fieldNum > arity) {
-      Err(file.ctx) << implSec << ": relocation at offset " << rel.r_offset
+      Err(file.ctx) << &implSec << ": relocation at offset " << rel.r_offset
                     << " refers to a nonexistent implementation field";
       continue;
     }
     if (seen[recordNum][fieldNum]) {
-      Err(file.ctx) << implSec << ": multiple relocations for record "
+      Err(file.ctx) << &implSec << ": multiple relocations for record "
                     << recordNum << " field " << fieldNum;
       continue;
     }
@@ -574,7 +574,7 @@ collectImplRecords(Ctx &ctx, ArrayRef<const InputSectionBase *> implSecs,
   size_t recordSize = (1 + numSpecs) * ctx.arg.wordsize;
   for (const InputSectionBase *implSec : implSecs) {
     if (implSec->getSize() % recordSize != 0) {
-      Err(ctx) << implSec << ": size " << implSec->getSize()
+      Err(ctx) << &implSec << ": size " << implSec->getSize()
                << " is not a multiple of the PPC implementation record size "
                << recordSize;
       continue;
@@ -600,7 +600,7 @@ parseDesc(Ctx &ctx, const InputSectionBase &desc,
               &sectionsBySpecName) {
   const uint64_t wordSize = ctx.arg.wordsize;
   if (desc.getSize() < wordSize || desc.getSize() % wordSize != 0) {
-    Err(ctx) << desc << ": size " << desc.getSize()
+    Err(ctx) << &desc << ": size " << desc.getSize()
              << " is not a whole number of pointer-sized descriptor fields";
     return std::nullopt;
   }
@@ -615,30 +615,30 @@ parseDesc(Ctx &ctx, const InputSectionBase &desc,
   for (const auto &name : result.specsStartNames) {
     StringRef nameCpy = name;
     if (!nameCpy.consume_front(startSpecsPrefix) || nameCpy.empty()) {
-      Err(ctx) << desc << ": invalid specialization-set start symbol " << name;
+      Err(ctx) << &desc << ": invalid specialization-set start symbol " << name;
       return std::nullopt;
     }
     auto sizeIt = specsSizes.find(nameCpy);
     auto sectionsIt = sectionsBySpecName.find(nameCpy);
     if (sizeIt == specsSizes.end() || sectionsIt == sectionsBySpecName.end()) {
-      Err(ctx) << desc << ": specialization set " << nameCpy
+      Err(ctx) << &desc << ": specialization set " << nameCpy
                << " has no live pp_specs_ section";
       return std::nullopt;
     }
     uint64_t specSize = sizeIt->second;
     if (specSize == 0) {
-      Err(ctx) << desc << ": specialization set " << nameCpy << " is empty";
+      Err(ctx) << &desc << ": specialization set " << nameCpy << " is empty";
       return std::nullopt;
     }
     if (result.tableSize >
         std::numeric_limits<size_t>::max() / specSize) {
-      Err(ctx) << desc << ": dispatch-table size overflows size_t";
+      Err(ctx) << &desc << ": dispatch-table size overflows size_t";
       return std::nullopt;
     }
     result.tableSize *= specSize;
     if (result.tableSize >
         std::numeric_limits<size_t>::max() / wordSize) {
-      Err(ctx) << desc << ": dispatch-table byte size overflows size_t";
+      Err(ctx) << &desc << ": dispatch-table byte size overflows size_t";
       return std::nullopt;
     }
 
