@@ -1894,11 +1894,6 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
 
   demoteSymbolsAndComputeIsPreemptible(ctx);
 
-  // PP dispatch-table relocations depend on final symbol preemptibility and
-  // must be queued before .rela.dyn is merged and finalized.
-  for (PPTableSection *ppTable : ctx.in.ppTables)
-    ppTable->finalizeRelocations();
-
   if (ctx.arg.copyRelocs && ctx.arg.discard != DiscardPolicy::None)
     markUsedLocalSymbols<ELFT>(ctx);
   demoteAndCopyLocalSymbols(ctx);
@@ -1919,6 +1914,11 @@ template <class ELFT> void Writer<ELFT>::finalizeSections() {
     scanRelocations<ELFT>(ctx);
     reportUndefinedSymbols(ctx);
     postScanRelocations(ctx);
+
+    // Queue PP-table relocations after IFUNCs have been canonicalized by
+    // postScanRelocations, but before .rela.dyn is merged and finalized.
+    for (PPTableSection *ppTable : ctx.in.ppTables)
+      ppTable->finalizeRelocations();
 
     if (ctx.in.plt && ctx.in.plt->isNeeded())
       ctx.in.plt->addSymbols();
