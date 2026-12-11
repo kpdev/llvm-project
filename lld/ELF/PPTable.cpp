@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -287,8 +288,21 @@ void PPTableSection::verifyTagValues(ArrayRef<uint64_t> startVAs) const {
             ctx.symtab->find((tagValuePrefix + suffix).str()));
         if (!tagSym)
           return;
-        uint64_t tag =
-            (marker.getVA(ctx) - startVAs[axis]) / specRecordSize(ctx);
+        uint64_t markerVA = marker.getVA(ctx);
+        if (markerVA < startVAs[axis]) {
+          Err(ctx) << name << ": marker " << marker.getName()
+                   << " is before " << desc.specsStartNames[axis];
+          return;
+        }
+        uint64_t offset = markerVA - startVAs[axis];
+        uint64_t tag = offset / specRecordSize(ctx);
+        if (offset % specRecordSize(ctx) != 0 ||
+            tag >= desc.specsSizes[axis]) {
+          Err(ctx) << name << ": marker " << marker.getName()
+                   << " is outside the records in "
+                   << desc.specsStartNames[axis];
+          return;
+        }
         if (tagSym->value != tag)
           Err(ctx) << name << ": " << tagSym->getName() << " is "
                    << tagSym->value << ", but the marker has tag " << tag
@@ -323,16 +337,21 @@ PPTableSection::computeCellIndex(const PPImplRecord &record,
       return std::nullopt;
     }
     uint64_t markerVA = marker.sym->getVA(ctx, marker.addend);
-    uint64_t offset = markerVA - startVAs[axis];
-    uint64_t tag = offset / specRecordSize(ctx);
-    if (tag >= desc.specsSizes[axis]) {
-      Err(ctx) << name << ": marker " << marker.sym->getName() << " is not in "
+    if (markerVA < startVAs[axis]) {
+      Err(ctx) << name << ": marker " << marker.sym->getName() << " is before "
                << desc.specsStartNames[axis];
       return std::nullopt;
     }
+    uint64_t offset = markerVA - startVAs[axis];
+    uint64_t tag = offset / specRecordSize(ctx);
     if (offset % specRecordSize(ctx) != 0) {
       Err(ctx) << name << ": marker " << marker.sym->getName()
                << " does not point to the beginning of a record in "
+               << desc.specsStartNames[axis];
+      return std::nullopt;
+    }
+    if (tag >= desc.specsSizes[axis]) {
+      Err(ctx) << name << ": marker " << marker.sym->getName() << " is not in "
                << desc.specsStartNames[axis];
       return std::nullopt;
     }
@@ -370,14 +389,46 @@ PPTableSection::computeCellIndexFromSectionOrder(
     std::optional<uint64_t> tag;
     for (const PPSpecNames &specs : desc.specsNames[axis]) {
       if (specs.section == markerSection) {
-        uint64_t markerOffset = defined->value + marker.addend;
+        uint64_t markerOffset = defined->value;
+        if (marker.addend < 0) {
+          uint64_t magnitude =
+              static_cast<uint64_t>(-(marker.addend + 1)) + 1;
+          if (markerOffset < magnitude) {
+            Err(ctx) << name << ": marker " << marker.sym->getName()
+                     << " points before its input section";
+            return std::nullopt;
+          }
+          markerOffset -= magnitude;
+        } else {
+          uint64_t addend = static_cast<uint64_t>(marker.addend);
+          if (markerOffset > std::numeric_limits<uint64_t>::max() - addend) {
+            Err(ctx) << name << ": marker " << marker.sym->getName()
+                     << " offset overflows";
+            return std::nullopt;
+          }
+          markerOffset += addend;
+        }
+        uint64_t sectionSize = specs.section->getSize();
+        if (markerOffset >= sectionSize) {
+          Err(ctx) << name << ": marker " << marker.sym->getName()
+                   << " is not inside a record in "
+                   << desc.specsStartNames[axis];
+          return std::nullopt;
+        }
         if (markerOffset % recordSize != 0) {
           Err(ctx) << name << ": marker " << marker.sym->getName()
                    << " does not point to the beginning of a record in "
                    << desc.specsStartNames[axis];
           return std::nullopt;
         }
-        tag = base + markerOffset / recordSize;
+        uint64_t sectionTag = markerOffset / recordSize;
+        if (sectionTag >= sectionSize / recordSize) {
+          Err(ctx) << name << ": marker " << marker.sym->getName()
+                   << " is not inside a record in "
+                   << desc.specsStartNames[axis];
+          return std::nullopt;
+        }
+        tag = base + sectionTag;
         break;
       }
       base += specs.section->getSize() / recordSize;
@@ -421,17 +472,51 @@ void PPTableSection::printCell(
 }
 
 template <class ELFT, class RelTy>
-static void readDescSpecs(const InputFile &file, PPDesc &out,
-                          Relocs<RelTy> rels) {
+static void readDescSpecs(const InputFile &file, const InputSectionBase &desc,
+                          PPDesc &out, Relocs<RelTy> rels) {
+  const uint64_t wordSize = file.ctx.arg.wordsize;
+  std::vector<bool> seen(out.specsStartNames.size() + 1, false);
   for (const RelTy &rel : rels) {
-    size_t fieldNum = rel.r_offset / file.ctx.arg.wordsize;
-    if (fieldNum == 0) {
-      out.defaultHandler = {&file.getRelocTargetSym(rel), getAddend<ELFT>(rel)};
+    if (rel.r_offset >= desc.getSize() || rel.r_offset % wordSize != 0) {
+      Err(file.ctx) << &desc << ": relocation offset " << rel.r_offset
+                    << " is outside a pointer-sized descriptor field";
       continue;
     }
-    StringRef name = file.getRelocTargetSym(rel).getName();
+    size_t fieldNum = rel.r_offset / wordSize;
+    if (fieldNum >= seen.size()) {
+      Err(file.ctx) << &desc << ": relocation at offset " << rel.r_offset
+                    << " refers to a nonexistent descriptor field";
+      continue;
+    }
+    if (seen[fieldNum]) {
+      Err(file.ctx) << &desc << ": multiple relocations for descriptor field "
+                    << fieldNum;
+      continue;
+    }
+    seen[fieldNum] = true;
+    Symbol &target = file.getRelocTargetSym(rel);
+    if (fieldNum == 0) {
+      out.defaultHandler = {&target, getAddend<ELFT>(rel)};
+      continue;
+    }
+    StringRef name = target.getName();
+    if (!name.starts_with(startSpecsPrefix)) {
+      Err(file.ctx) << &desc << ": expected a " << startSpecsPrefix
+                    << " symbol for descriptor field " << fieldNum
+                    << ", but found " << name;
+      continue;
+    }
+    if (getAddend<ELFT>(rel) != 0) {
+      Err(file.ctx) << &desc << ": nonzero addend for specialization-set start "
+                    << name;
+      continue;
+    }
     out.specsStartNames[fieldNum - 1] = name;
   }
+  for (size_t fieldNum = 1; fieldNum < seen.size(); ++fieldNum)
+    if (!seen[fieldNum])
+      Err(file.ctx) << &desc << ": missing relocation for descriptor field "
+                    << fieldNum;
 }
 
 template <class ELFT, class RelTy>
@@ -463,13 +548,38 @@ static void readSpecsNames(const InputFile &file, std::vector<StringRef> &out,
 }
 
 template <class ELFT, class RelTy>
-static void readImplRecords(const InputFile &file, uint64_t arity,
+static void readImplRecords(const InputFile &file,
+                            const InputSectionBase &implSec, uint64_t arity,
                             std::vector<PPImplRecord> &out,
                             Relocs<RelTy> rels) {
-  size_t recordSize = (1 + arity) * file.ctx.arg.wordsize;
+  const uint64_t wordSize = file.ctx.arg.wordsize;
+  const uint64_t recordSize = (1 + arity) * wordSize;
+  std::vector<std::vector<bool>> seen(
+      out.size(), std::vector<bool>(arity + 1, false));
   for (const RelTy &rel : rels) {
+    if (rel.r_offset >= implSec.getSize() || rel.r_offset % wordSize != 0) {
+      Err(file.ctx) << &implSec << ": relocation offset " << rel.r_offset
+                    << " is outside a pointer-sized implementation field";
+      continue;
+    }
     size_t recordNum = rel.r_offset / recordSize;
-    size_t fieldNum = (rel.r_offset % recordSize) / file.ctx.arg.wordsize;
+    size_t fieldNum = (rel.r_offset % recordSize) / wordSize;
+    if (recordNum >= out.size()) {
+      Err(file.ctx) << &implSec << ": relocation at offset " << rel.r_offset
+                    << " refers to a nonexistent implementation record";
+      continue;
+    }
+    if (fieldNum > arity) {
+      Err(file.ctx) << &implSec << ": relocation at offset " << rel.r_offset
+                    << " refers to a nonexistent implementation field";
+      continue;
+    }
+    if (seen[recordNum][fieldNum]) {
+      Err(file.ctx) << &implSec << ": multiple relocations for record "
+                    << recordNum << " field " << fieldNum;
+      continue;
+    }
+    seen[recordNum][fieldNum] = true;
     if (fieldNum == 0) {
       out[recordNum].handler = {&file.getRelocTargetSym(rel),
                                 getAddend<ELFT>(rel)};
@@ -496,7 +606,13 @@ static PPInputs collectPPSections(Ctx &ctx) {
                  << specRecordSize(ctx);
         continue;
       }
-      result.sizeBySpecName[name] += is->getSize() / specRecordSize(ctx);
+      uint64_t sectionCount = is->getSize() / specRecordSize(ctx);
+      uint64_t &totalCount = result.sizeBySpecName[name];
+      if (sectionCount > std::numeric_limits<uint64_t>::max() - totalCount) {
+        Err(ctx) << is << ": total PPC specialization-set size overflows";
+        continue;
+      }
+      totalCount += sectionCount;
       result.sectionsBySpecName[name].push_back(is);
     } else if (name.consume_front(implPrefix)) {
       result.impls[name].push_back(is);
@@ -513,41 +629,81 @@ collectImplRecords(Ctx &ctx, ArrayRef<const InputSectionBase *> implSecs,
 
   size_t recordSize = (1 + numSpecs) * ctx.arg.wordsize;
   for (const InputSectionBase *implSec : implSecs) {
+    if (implSec->getSize() % recordSize != 0) {
+      Err(ctx) << implSec << ": size " << implSec->getSize()
+               << " is not a multiple of the PPC implementation record size "
+               << recordSize;
+      continue;
+    }
     std::vector<PPImplRecord> implRecords(implSec->getSize() / recordSize);
     for (size_t i = 0; i < implRecords.size(); ++i) {
       implRecords[i].markers.resize(numSpecs);
       implRecords[i].section = implSec;
       implRecords[i].offset = i * recordSize;
     }
-    invokeOnRelocs(*implSec, readImplRecords<ELFT>, *implSec->file, numSpecs,
-                   implRecords);
+    invokeOnRelocs(*implSec, readImplRecords<ELFT>, *implSec->file, *implSec,
+                   numSpecs, implRecords);
     records.insert(records.end(), implRecords.begin(), implRecords.end());
   }
   return records;
 }
 
 template <class ELFT>
-static PPDesc
+static std::optional<PPDesc>
 parseDesc(Ctx &ctx, const InputSectionBase &desc,
           const DenseMap<StringRef, uint64_t> &specsSizes,
           const DenseMap<StringRef, std::vector<const InputSectionBase *>>
               &sectionsBySpecName) {
+  const uint64_t wordSize = ctx.arg.wordsize;
+  if (desc.getSize() < wordSize || desc.getSize() % wordSize != 0) {
+    Err(ctx) << &desc << ": size " << desc.getSize()
+             << " is not a whole number of pointer-sized descriptor fields";
+    return std::nullopt;
+  }
+
   PPDesc result{};
-  result.specsStartNames.resize(desc.size / ctx.arg.wordsize - 1);
-  invokeOnRelocs(desc, readDescSpecs<ELFT>, *desc.file, result);
+  result.specsStartNames.resize(desc.getSize() / wordSize - 1);
+  invokeOnRelocs(desc, readDescSpecs<ELFT>, *desc.file, desc, result);
+  if (errCount(ctx))
+    return std::nullopt;
+
   result.tableSize = 1;
   for (const auto &name : result.specsStartNames) {
     StringRef nameCpy = name;
-    nameCpy.consume_front(startSpecsPrefix);
-    uint64_t specSize = specsSizes.at(nameCpy);
+    if (!nameCpy.consume_front(startSpecsPrefix) || nameCpy.empty()) {
+      Err(ctx) << &desc << ": invalid specialization-set start symbol " << name;
+      return std::nullopt;
+    }
+    auto sizeIt = specsSizes.find(nameCpy);
+    auto sectionsIt = sectionsBySpecName.find(nameCpy);
+    if (sizeIt == specsSizes.end() || sectionsIt == sectionsBySpecName.end()) {
+      Err(ctx) << &desc << ": specialization set " << nameCpy
+               << " has no live pp_specs_ section";
+      return std::nullopt;
+    }
+    uint64_t specSize = sizeIt->second;
+    if (specSize == 0) {
+      Err(ctx) << &desc << ": specialization set " << nameCpy << " is empty";
+      return std::nullopt;
+    }
+    if (result.tableSize >
+        std::numeric_limits<size_t>::max() / specSize) {
+      Err(ctx) << &desc << ": dispatch-table size overflows size_t";
+      return std::nullopt;
+    }
+    result.tableSize *= specSize;
+    if (result.tableSize >
+        std::numeric_limits<size_t>::max() / wordSize) {
+      Err(ctx) << &desc << ": dispatch-table byte size overflows size_t";
+      return std::nullopt;
+    }
+
     std::vector<PPSpecNames> specNames;
-    const auto &sections = sectionsBySpecName.at(nameCpy);
-    for (const auto &sec : sections) {
-      std::vector<StringRef> names(sec->size / specRecordSize(ctx));
+    for (const auto *sec : sectionsIt->second) {
+      std::vector<StringRef> names(sec->getSize() / specRecordSize(ctx));
       invokeOnRelocs(*sec, readSpecsNames<ELFT>, *sec->file, names);
       specNames.push_back({sec, std::move(names)});
     }
-    result.tableSize *= specSize;
     result.specsSizes.push_back(specSize);
     result.specsNames.push_back(std::move(specNames));
   }
@@ -559,12 +715,19 @@ parseDesc(Ctx &ctx, const InputSectionBase &desc,
 static void defineTagValues(Ctx &ctx, const PPInputs &inputs) {
   for (const auto &[gen, sections] : inputs.sectionsBySpecName) {
     uint64_t base = 0;
+    const uint64_t recordSize = specRecordSize(ctx);
     for (const InputSectionBase *sec : sections) {
       forEachMarker(sec, [&](StringRef suffix, Defined &marker) {
+        if (marker.value >= sec->getSize() ||
+            marker.value % recordSize != 0) {
+          Err(ctx) << sec << ": marker " << marker.getName()
+                   << " does not point to a record in pp_specs_" << gen;
+          return;
+        }
         Symbol *tagSym = ctx.symtab->find((tagValuePrefix + suffix).str());
         if (!tagSym || tagSym->isDefined() || tagSym->isCommon())
           return;
-        uint64_t tag = base + marker.value / specRecordSize(ctx);
+        uint64_t tag = base + marker.value / recordSize;
         ctx.synthesizedSymbols.push_back(tagSym);
         tagSym->resolve(ctx, Defined{ctx, ctx.internalFile, StringRef(),
                                      STB_GLOBAL, STV_HIDDEN, STT_NOTYPE, tag,
@@ -577,18 +740,30 @@ static void defineTagValues(Ctx &ctx, const PPInputs &inputs) {
 }
 
 template <class ELFT> void elf::createPPTables(Ctx &ctx) {
-  // TODO: если pp_desc_<Fn> встречается дважды, будут созданы две таблицы
   PPInputs ppSections = collectPPSections(ctx);
   if (errCount(ctx))
     return;
   defineTagValues(ctx, ppSections);
+  if (errCount(ctx))
+    return;
+  DenseMap<StringRef, const InputSectionBase *> descSectionsByName;
   for (const InputSectionBase *is : ppSections.descSections) {
-    PPDesc descInfo = parseDesc<ELFT>(ctx, *is, ppSections.sizeBySpecName,
-                                      ppSections.sectionsBySpecName);
-
-    uint64_t numSpecs = descInfo.specsStartNames.size();
     StringRef name = is->name;
     name.consume_front(descPrefix);
+    if (descSectionsByName.count(name)) {
+      Err(ctx) << is << ": duplicate PPC descriptor for " << name;
+      continue;
+    }
+    descSectionsByName.try_emplace(name, is);
+
+    std::optional<PPDesc> parsedDesc =
+        parseDesc<ELFT>(ctx, *is, ppSections.sizeBySpecName,
+                        ppSections.sectionsBySpecName);
+    if (!parsedDesc)
+      continue;
+    PPDesc descInfo = std::move(*parsedDesc);
+
+    uint64_t numSpecs = descInfo.specsStartNames.size();
 
     auto impl = ppSections.impls.find(name);
     std::vector<PPImplRecord> records;
@@ -608,8 +783,13 @@ template <class ELFT> void elf::createPPTables(Ctx &ctx) {
         ctx, name, std::move(descInfo), std::move(records)));
     ctx.inputSections.push_back(ctx.in.ppTables.back());
   }
-  // TODO: в ppSections.impls остались pp_impl_<Fn>, для которых нет
-  // pp_desc_<Fn>
+  for (const auto &[name, sections] : ppSections.impls) {
+    if (descSectionsByName.count(name))
+      continue;
+    for (const InputSectionBase *sec : sections)
+      Err(ctx) << sec << ": PPC implementation section has no pp_desc_"
+               << name << " descriptor";
+  }
 }
 
 template void elf::createPPTables<ELF32LE>(Ctx &ctx);
