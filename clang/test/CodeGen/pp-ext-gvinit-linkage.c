@@ -12,6 +12,6 @@ struct Container.Double global_double;
 // CHECK: @global_int = global {{.*}}ptrtoint (ptr @__pp_tagval___pp_struct_Container__Int to i32)
 // CHECK: @global_float = global {{.*}}ptrtoint (ptr @__pp_tagval___pp_struct_Container__Float to i32)
 // CHECK: @global_double = global {{.*}}ptrtoint (ptr @__pp_tagval___pp_struct_Container__Double to i32)
-// CHECK: @__pp_tagval___pp_struct_Container__Int = external hidden global i8
-// CHECK: @__pp_tagval___pp_struct_Container__Float = external hidden global i8
-// CHECK: @__pp_tagval___pp_struct_Container__Double = external hidden global i8
+// CHECK: @__pp_tagval___pp_struct_Container__Int = external global i8
+// CHECK: @__pp_tagval___pp_struct_Container__Float = external global i8
+// CHECK: @__pp_tagval___pp_struct_Container__Double = external global i8
