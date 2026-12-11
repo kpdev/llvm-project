@@ -35,4 +35,4 @@ pp_bad_handler:
 .quad pp_bad_handler
 .quad __pp_marker_one_past_end
 
-# CHECK: pp_table_bad: marker __pp_marker_one_past_end is not inside a record in __start_pp_specs_T
+# CHECK: marker __pp_marker_one_past_end does not point to a record in pp_specs_T
