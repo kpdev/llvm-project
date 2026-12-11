@@ -715,12 +715,19 @@ parseDesc(Ctx &ctx, const InputSectionBase &desc,
 static void defineTagValues(Ctx &ctx, const PPInputs &inputs) {
   for (const auto &[gen, sections] : inputs.sectionsBySpecName) {
     uint64_t base = 0;
+    const uint64_t recordSize = specRecordSize(ctx);
     for (const InputSectionBase *sec : sections) {
       forEachMarker(sec, [&](StringRef suffix, Defined &marker) {
+        if (marker.value >= sec->getSize() ||
+            marker.value % recordSize != 0) {
+          Err(ctx) << sec << ": marker " << marker.getName()
+                   << " does not point to a record in pp_specs_" << gen;
+          return;
+        }
         Symbol *tagSym = ctx.symtab->find((tagValuePrefix + suffix).str());
         if (!tagSym || tagSym->isDefined() || tagSym->isCommon())
           return;
-        uint64_t tag = base + marker.value / specRecordSize(ctx);
+        uint64_t tag = base + marker.value / recordSize;
         ctx.synthesizedSymbols.push_back(tagSym);
         tagSym->resolve(ctx, Defined{ctx, ctx.internalFile, StringRef(),
                                      STB_GLOBAL, STV_HIDDEN, STT_NOTYPE, tag,
