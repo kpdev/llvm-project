@@ -20,7 +20,7 @@ pp_get_table_cell:
 .globl pp_get_local_handler
 .type pp_get_local_handler,@function
 pp_get_local_handler:
-  leaq pp_default_handler(%rip), %rax
+  leaq .Lpp_dso_handler(%rip), %rax
   ret
 .size pp_get_local_handler, .-pp_get_local_handler
 
