@@ -6790,8 +6790,17 @@ llvm::Constant *CodeGenModule::PPExtGetTagValue(StringRef StructName) {
     sym = new llvm::GlobalVariable(getModule(), Int8Ty, false,
                                    llvm::GlobalValue::ExternalLinkage, nullptr,
                                    name);
-    sym->setVisibility(llvm::GlobalValue::HiddenVisibility);
-    sym->setDSOLocal(true);
+    // The linker defines this as an absolute symbol whose value is the
+    // specialization tag. In PIC code, a direct PC-relative reference to an
+    // absolute symbol is not representable on x86-64 (R_X86_64_PC32 rejects
+    // SHN_ABS). Keep the declaration preemptible so codegen accesses it
+    // through the GOT; LLD can then resolve the GOT entry to the final tag.
+    if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+      sym->setVisibility(llvm::GlobalValue::DefaultVisibility);
+    } else {
+      sym->setVisibility(llvm::GlobalValue::HiddenVisibility);
+      sym->setDSOLocal(true);
+    }
   }
   return llvm::ConstantExpr::getPtrToInt(sym, IntTy);
 }
