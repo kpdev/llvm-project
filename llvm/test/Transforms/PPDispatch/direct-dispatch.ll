@@ -1,5 +1,6 @@
 ; RUN: opt -passes=pp-dispatch -verify-each -S %s | FileCheck %s --check-prefix=DIRECT --implicit-check-not='!pp.call.candidate'
 ; RUN: opt -passes=pp-dispatch -pp-guarded-dispatch=false -verify-each -S %s | FileCheck %s --check-prefixes=DIRECT,LOOKUP --implicit-check-not='icmp eq ptr'
+; RUN: opt -passes=pp-dispatch -pp-guarded-dispatch=false -pp-direct-dispatch=false -verify-each -S %s | FileCheck %s --check-prefixes=TABLE,LOOKUP --implicit-check-not='icmp eq ptr'
 ; RUN: opt -passes=pp-dispatch -pp-direct-dispatch=false -verify-each -S %s | FileCheck %s --check-prefixes=GUARD,FORWARDED
 ; RUN: opt -passes=pp-dispatch -pp-forward-tags=false -verify-each -S %s | FileCheck %s --check-prefixes=GUARD,DYNAMIC
 ; RUN: opt -passes=pp-dispatch -pp-guarded-dispatch=false -pass-remarks=pp-dispatch -verify-each -disable-output %s 2>&1 | FileCheck %s --check-prefix=REMARK
@@ -66,14 +67,20 @@ define dso_local i32 @dispatch_pick(ptr %a, ptr %b) {
 }
 
 ; The inlineable hint is wrong. Dispatch must call the actual noinline handler
-; without reading or testing the table entry. Disabling proof or withholding
-; the tag values leaves the original guarded fallback.
+; without reading or testing the table entry. With exact promotion disabled,
+; keep the table lookup, with or without speculative promotion.
 ; DIRECT-LABEL: define i32 @ordered(
 ; DIRECT-NOT: load
 ; DIRECT-NOT: icmp eq ptr
 ; DIRECT: [[AB:%[^ ]+]] = call i32 @handler_ab(
 ; DIRECT-NEXT: ret i32 [[AB]]
 ; DIRECT-NEXT: }
+; TABLE-LABEL: define i32 @ordered(
+; TABLE-NOT: load i32
+; TABLE: [[AB_SLOT:%[^ ]+]] = getelementptr inbounds ptr, ptr @__start_pp_table_Pick, i64
+; TABLE-NEXT: [[AB_TARGET:%[^ ]+]] = load ptr, ptr [[AB_SLOT]]
+; TABLE-NEXT: [[AB_RESULT:%[^ ]+]] = call i32 [[AB_TARGET]](
+; TABLE-NEXT: ret i32 [[AB_RESULT]]
 ; GUARD-LABEL: define i32 @ordered(
 ; FORWARDED-NOT: load i32
 ; DYNAMIC: load i32, ptr
@@ -98,6 +105,12 @@ define i32 @ordered() {
 ; DIRECT: [[BA:%[^ ]+]] = call i32 @handler_ba(
 ; DIRECT-NEXT: ret i32 [[BA]]
 ; DIRECT-NEXT: }
+; TABLE-LABEL: define i32 @reversed(
+; TABLE-NOT: load i32
+; TABLE: [[BA_SLOT:%[^ ]+]] = getelementptr inbounds ptr, ptr @__start_pp_table_Pick, i64
+; TABLE-NEXT: [[BA_TARGET:%[^ ]+]] = load ptr, ptr [[BA_SLOT]]
+; TABLE-NEXT: [[BA_RESULT:%[^ ]+]] = call i32 [[BA_TARGET]](
+; TABLE-NEXT: ret i32 [[BA_RESULT]]
 define i32 @reversed() {
   %a = alloca i32, align 4
   %b = alloca i32, align 4
@@ -116,6 +129,12 @@ define i32 @reversed() {
 ; DIRECT: [[A_VOID:%[^ ]+]] = call i32 @handler_a_void(
 ; DIRECT-NEXT: ret i32 [[A_VOID]]
 ; DIRECT-NEXT: }
+; TABLE-LABEL: define i32 @literal_zero(
+; TABLE-NOT: load i32
+; TABLE: [[VOID_SLOT:%[^ ]+]] = getelementptr inbounds ptr, ptr @__start_pp_table_Pick, i64
+; TABLE-NEXT: [[VOID_TARGET:%[^ ]+]] = load ptr, ptr [[VOID_SLOT]]
+; TABLE-NEXT: [[VOID_RESULT:%[^ ]+]] = call i32 [[VOID_TARGET]](
+; TABLE-NEXT: ret i32 [[VOID_RESULT]]
 define i32 @literal_zero() {
   %a = alloca i32, align 4
   %b = alloca i32, align 4

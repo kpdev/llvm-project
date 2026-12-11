@@ -3,9 +3,10 @@
 // RUN: FileCheck %s --check-prefix=STATIC < %t.ll
 // RUN: FileCheck %s --check-prefix=REMARK < %t.remarks
 // RUN: %clang -O1 -fPIC -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FALLBACK
-// RUN: %clang -O1 -fno-pic -fno-pie -mllvm -pp-direct-dispatch=false -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FALLBACK
+// RUN: %clang -O1 -fno-pic -fno-pie -mllvm -pp-guarded-dispatch=false -mllvm -pp-direct-dispatch=false -S -emit-llvm %s -o - | FileCheck %s --check-prefix=FALLBACK
 // RUN: %clang -O1 -fno-pic -fno-pie -no-pie -fuse-ld=lld -mllvm -pp-guarded-dispatch=false %s %S/Inputs/pp-direct-dispatch-handler.c -o %t && %t
-// RUN: %clang -O1 -fno-pic -fno-pie -no-pie -fuse-ld=lld -mllvm -pp-direct-dispatch=false %s %S/Inputs/pp-direct-dispatch-handler.c -o %t.off && %t.off
+// RUN: %clang -O1 -fno-pic -fno-pie -no-pie -fuse-ld=lld -mllvm -pp-guarded-dispatch=false -mllvm -pp-direct-dispatch=false %s %S/Inputs/pp-direct-dispatch-handler.c -o %t.off && %t.off
+// RUN: %clang -O1 -fno-pic -fno-pie -no-pie -fuse-ld=lld -mllvm -pp-guarded-dispatch=false -mllvm -pp-direct-dispatch=false -mllvm -pp-forward-tags=false %s %S/Inputs/pp-direct-dispatch-handler.c -o %t.baseline && %t.baseline
 
 #include <stdlib.h>
 
