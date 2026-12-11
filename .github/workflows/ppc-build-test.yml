@@ -79,4 +79,4 @@ jobs:
         run: python3 clang/test/CodeGen/check_all.py
 
       - name: Run LLD PPC metadata validation tests
-        run: build/bin/llvm-lit -v lld/test/ELF/pp-table-invalid-desc.s lld/test/ELF/pp-table-invalid-impl.s lld/test/ELF/pp-table-marker-end.s lld/test/ELF/pp-table-ifunc.s
+        run: build/bin/llvm-lit -v lld/test/ELF/pp-table-invalid-desc.s lld/test/ELF/pp-table-invalid-impl.s lld/test/ELF/pp-table-marker-end.s lld/test/ELF/pp-table-ifunc.s lld/test/ELF/pp-table-symbol-interposition.s
