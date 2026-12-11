@@ -1,12 +1,13 @@
 # REQUIRES: x86
 # RUN: llvm-mc -filetype=obj -triple=x86_64-unknown-linux %S/Inputs/pp-table-runtime-interposition-dso.s -o %t.dso.o
 # RUN: llvm-mc -filetype=obj -triple=x86_64-unknown-linux %s -o %t.exe.o
-# RUN: ld.lld -shared --soname=libpp-table-runtime.so %t.dso.o -o %t.so
-# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.so -o %t.interpose -e pp_start
-# RUN: %t.interpose
-# RUN: ld.lld -shared -Bsymbolic --soname=libpp-table-runtime-symbolic.so %t.dso.o -o %t.symbolic.so
-# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.symbolic.so -o %t.symbolic -e pp_start_symbolic
-# RUN: %t.symbolic
+# RUN: mkdir -p %t.dir
+# RUN: ld.lld -shared --soname=libpp-table-runtime.so %t.dso.o -o %t.dir/libpp-table-runtime.so
+# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.dir/libpp-table-runtime.so -o %t.dir/interpose -e pp_start
+# RUN: %t.dir/interpose
+# RUN: ld.lld -shared -Bsymbolic --soname=libpp-table-runtime-symbolic.so %t.dso.o -o %t.dir/libpp-table-runtime-symbolic.so
+# RUN: ld.lld -pie -E -z now --no-as-needed -rpath '$ORIGIN' --dynamic-linker=/lib64/ld-linux-x86-64.so.2 %t.exe.o %t.dir/libpp-table-runtime-symbolic.so -o %t.dir/symbolic -e pp_start_symbolic
+# RUN: %t.dir/symbolic
 
 # Execute the actual dynamic-loader path. The first executable checks that a
 # default-visible handler in a DSO's dispatch table is interposed by the
