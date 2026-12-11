@@ -32,10 +32,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Каталог для build-артефактов
 RUN mkdir -p /build /src /install
 
-# Копируем скрипт сборки
-COPY build.sh /usr/local/bin/build.sh
-RUN chmod +x /usr/local/bin/build.sh
-
 WORKDIR /build
 
-ENTRYPOINT ["/usr/local/bin/build.sh"]
+ENTRYPOINT ["bash", "/src/ppc-build.sh", "/build"]

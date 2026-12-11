@@ -54,56 +54,53 @@ chat](https://discord.gg/xS7Z362),
 The LLVM project has adopted a [code of conduct](https://llvm.org/docs/CodeOfConduct.html) for
 participants to all modes of communication within the project.
 
-## Build Procedural-Parametric Extension
+## Сборка процедурно-параметрического расширения (Linux x86-64)
 
-It is not differs from mainstream llvm build.
-But you can use the recommended command line for debug build
-```
-cmake -DCMAKE_BUILD_TYPE:STRING=Debug -DBUILD_SHARED_LIBS:STRING=ON "-DLLVM_TARGETS_TO_BUILD:STRING=X86" -DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=TRUE "-DLLVM_ENABLE_PROJECTS:STRING=clang" -DLLVM_OPTIMIZED_TABLEGEN:STRING=ON -DLLVM_CCACHE_BUILD:STRING=ON -DCMAKE_C_COMPILER:FILEPATH=<path-to-c-compiler> -DCMAKE_CXX_COMPILER:FILEPATH=<path-to-cpp-compiler> -S<source-path> -B<build-path> -G Ninja
-```
-After that it is needed to build clang:
-```
-cmake --build <build-path> --config Debug --target all --
-```
-And check if it is actually works:
-```
-<build-path>/bin/llvm-lit <source-path>/clang/test/CodeGen/pp-linked.c
+Укажите `-DLLVM_ENABLE_PROJECTS='clang;lld'`. Clang компилирует ППП, отдельный
+проход оптимизации входит в LLVM (`opt`), а **LLD из этого репозитория**
+формирует таблицы и числовые теги. Системные `ld` и `ld.lld` его не заменяют.
+Для этой сборки не нужны `clang-tools-extra`, `compiler-rt` или другие runtimes;
+Clang использует системную C-библиотеку. Для `clangd` можно отдельно добавить
+`clang-tools-extra`.
+
+Из корня репозитория в окружении с CMake, Ninja, C/C++-компиляторами и Python:
+
+```sh
+CMAKE_BUILD_PARALLEL_LEVEL=4 ./ppc-build.sh build
+BUILD_DIR=build python3 clang/test/CodeGen/check_all.py
 ```
 
+Скрипт собирает `clang`, `lld` (включая `ld.lld`), `opt` и тестовые утилиты,
+не весь монорепозиторий. По умолчанию: Debug, assertions, X86, общие библиотеки
+и два параллельных задания. После пути сборки можно передавать параметры CMake:
+например, `./ppc-build.sh build -DLLVM_CCACHE_BUILD=ON` включает установленный
+`ccache`. `./ppc-build.sh --configure-only build-nav` создаёт
+`build-nav/compile_commands.json` без запуска компиляции.
 
-# Setup Docker (need only once)
+Для линковки программы на текущем ABI:
 
-sudo apt-get update
-sudo apt install docker.io
-sudo usermod -aG docker $USER
-newgrp docker
-docker run --rm hello-world
+```sh
+build/bin/clang -O2 -fno-pic -fno-pie -no-pie \
+  --ld-path="$PWD/build/bin/ld.lld" program.c -o program
+```
+
+Для x86-64 ELF LLD также поддерживает PIC/PIE-таблицы с динамическими
+релокациями. Это не объединяет специализации и обработчики независимых DSO.
+
+`check_all.py` запускает один `llvm-lit`: Clang-тесты ППП, LLVM-тесты прохода
+`pp-dispatch` и проверку статических таблиц в LLD. CI дополнительно запускает
+проверки Sema, валидации метаданных LLD, IFUNC и интерпозиции.
+
+### Сборка и тесты в Docker
+
+```sh
 docker build -t llvm-builder .
+CMAKE_BUILD_PARALLEL_LEVEL=4 ./run_docker.sh "$PWD/build-docker"
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e BUILD_DIR=/build \
+  --mount "type=bind,src=$PWD,dst=/src,readonly" \
+  --mount "type=bind,src=$PWD/build-docker,dst=/build" \
+  --entrypoint python3 llvm-builder /src/clang/test/CodeGen/check_all.py
+```
 
-# Build llvm
-
-Шаг 1
-В скрипте run_docker.sh поменяйте пути до исходников llvm-project
-И напишите пути до папок сборки и установки
-
-Шаг 2
-Выполните
-$ ./run_docker.sh
-
-Шаг 3
-Должен загрузиться докер
-В нем выполните скрипт
-$ /usr/local/bin/build.sh
-
-Шаг 4
-После завершения скрипта в папке сборки (путь до который вы прописали в ./run_docker.sh) будет clang и все необходимые инструменты
-Можно запустить тест, чтобы убедиться, что все работает как надо
-$ ./bin/llvm-lit /src/clang/test/CodeGen/pp-base.c
-
-Шаг 5
-Чтобы выйти из докера
-$ exit
-
-Шаг 6
-чтобы снова зайти в докер
-$ ./run_docker.sh
+Не смешивайте один каталог сборки между Docker и нативным CMake: в
+`compile_commands.json` и конфигурации `lit` сохраняются пути окружения сборки.
