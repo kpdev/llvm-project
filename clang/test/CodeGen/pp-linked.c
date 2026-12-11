@@ -164,6 +164,7 @@ int main()
 
 // CHECK-PIC: PrintFigure Default body
 // CHECK-PIC-NEXT: >>> Triangle: color = 123, a = 1, b = 2, c = 3
+// CHECK-PIC-NEXT: PIE global tag: 1
 // CHECK-PIC-ELF: Name: pp_table_PrintFigure
 // CHECK-PIC-ELF: Type: SHT_NOBITS
 // CHECK-PIC-ELF: R_X86_64_RELATIVE
