@@ -12,10 +12,10 @@ pp_create_spec:
   ret
 
 .section pp_specs_T,"a",@progbits
-.quad .Lpp_spec_name
-.quad pp_create_spec
 .globl __pp_marker_T
 __pp_marker_T:
+.quad .Lpp_spec_name
+.quad pp_create_spec
 
 .section pp_desc_bad,"a",@progbits
 .quad 0
