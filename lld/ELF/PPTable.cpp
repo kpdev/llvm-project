@@ -574,7 +574,7 @@ collectImplRecords(Ctx &ctx, ArrayRef<const InputSectionBase *> implSecs,
   size_t recordSize = (1 + numSpecs) * ctx.arg.wordsize;
   for (const InputSectionBase *implSec : implSecs) {
     if (implSec->getSize() % recordSize != 0) {
-      Err(ctx) << &implSec << ": size " << implSec->getSize()
+      Err(ctx) << implSec << ": size " << implSec->getSize()
                << " is not a multiple of the PPC implementation record size "
                << recordSize;
       continue;
