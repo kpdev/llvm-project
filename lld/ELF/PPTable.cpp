@@ -4,6 +4,7 @@
 #include "InputSection.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
+#include "SyntheticSections.h"
 #include "Symbols.h"
 #include "Target.h"
 #include "llvm/ADT/StringRef.h"
