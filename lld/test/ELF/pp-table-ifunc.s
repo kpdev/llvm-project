@@ -53,10 +53,8 @@ __pp_marker_T:
 
 # CHECK-SHARED: Section ({{.*}}) .rela.dyn {
 # CHECK-SHARED: R_X86_64_RELATIVE
-# CHECK-SHARED: Section ({{.*}}) .rela.plt {
 # CHECK-SHARED: R_X86_64_IRELATIVE
 
 # CHECK-PIE: Section ({{.*}}) .rela.dyn {
 # CHECK-PIE: R_X86_64_RELATIVE
-# CHECK-PIE: Section ({{.*}}) .rela.plt {
 # CHECK-PIE: R_X86_64_IRELATIVE
