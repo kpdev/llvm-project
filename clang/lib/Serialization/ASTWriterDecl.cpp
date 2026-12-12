@@ -1393,6 +1393,10 @@ void ASTDeclWriter::VisitParmVarDecl(ParmVarDecl *D) {
     Record.AddStmt(D->getUninstantiatedDefaultArg());
   if (D->getExplicitObjectParamThisLoc().isValid())
     Record.AddSourceLocation(D->getExplicitObjectParamThisLoc());
+
+  // PP-EXT: Preserve whether this parameter denotes a generalization used
+  // as a specialization in a multimethod declaration.
+  Record.push_back(static_cast<unsigned>(D->IdentType));
   Code = serialization::DECL_PARM_VAR;
 
   // If the assumptions about the DECL_PARM_VAR abbrev are true, use it.  Here
@@ -2675,6 +2679,7 @@ void ASTWriter::WriteDeclAbbrevs() {
       19)); // Packed Parm Var Decl bits: IsObjCMethodParameter, ScopeDepth,
             // ObjCDeclQualifier, KNRPromoted,
             // HasInheritedDefaultArg, HasUninstantiatedDefaultArg
+  Abv->Add(BitCodeAbbrevOp(BitCodeAbbrevOp::VBR, 6)); // PP-EXT IdentType
   // Type Source Info
   Abv->Add(BitCodeAbbrevOp(BitCodeAbbrevOp::Array));
   Abv->Add(BitCodeAbbrevOp(BitCodeAbbrevOp::VBR, 6)); // TypeLoc

@@ -1742,6 +1742,9 @@ void ASTDeclReader::VisitParmVarDecl(ParmVarDecl *PD) {
   if (ParmVarDeclBits.getNextBit()) // Valid explicit object parameter
     PD->ExplicitObjectParameterIntroducerLoc = Record.readSourceLocation();
 
+  // PP-EXT: Keep this in sync with ASTDeclWriter::VisitParmVarDecl.
+  PD->IdentType = static_cast<PPExtIdentType>(Record.readInt());
+
   // FIXME: If this is a redeclaration of a function from another module, handle
   // inheritance of default arguments.
 }

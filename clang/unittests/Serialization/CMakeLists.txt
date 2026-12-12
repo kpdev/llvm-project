@@ -7,6 +7,7 @@ add_clang_unittest(SerializationTests
   LoadSpecLazilyTest.cpp
   SourceLocationEncodingTest.cpp
   VarDeclConstantInitTest.cpp
+  PPExtParmVarDeclTest.cpp
   CLANG_LIBS
   clangAST
   clangBasic
