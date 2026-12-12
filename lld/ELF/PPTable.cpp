@@ -528,13 +528,33 @@ static void readDescSpecs(const InputFile &file, const InputSectionBase &desc,
 }
 
 template <class ELFT, class RelTy>
-static void readSpecsNames(const InputFile &file, std::vector<StringRef> &out,
-                           Relocs<RelTy> rels) {
-  uint64_t recordSize = specRecordSize(file.ctx);
+static void readSpecsNames(const InputFile &file,
+                           const InputSectionBase &specsSec,
+                           std::vector<StringRef> &out, Relocs<RelTy> rels) {
+  const uint64_t wordSize = file.ctx.arg.wordsize;
+  const uint64_t recordSize = specRecordSize(file.ctx);
+  std::vector<bool> seen(out.size(), false);
   for (const RelTy &rel : rels) {
-    // Only the name field, the second field points to create_spec
+    // Both fields in a specialization record are pointers. The first points
+    // to the name and the second to create_spec; only the name is needed here.
+    if (rel.r_offset >= specsSec.getSize() ||
+        rel.r_offset % wordSize != 0) {
+      Err(file.ctx) << &specsSec << ": relocation offset " << rel.r_offset
+                    << " is outside a pointer-sized specialization field";
+      continue;
+    }
     if (rel.r_offset % recordSize != 0)
       continue;
+
+    size_t index = rel.r_offset / recordSize;
+    if (seen[index]) {
+      Err(file.ctx) << &specsSec
+                    << ": multiple relocations for specialization record "
+                    << index << " name field";
+      continue;
+    }
+    seen[index] = true;
+
     Symbol &sym = file.getRelocTargetSym(rel);
     auto *d = dyn_cast<Defined>(&sym);
     if (!d)
@@ -547,11 +567,7 @@ static void readSpecsNames(const InputFile &file, std::vector<StringRef> &out,
     if (offset >= data.size())
       continue;
     StringRef text = toStringRef(data).substr(offset);
-    StringRef name = text.split('\0').first;
-    size_t index = rel.r_offset / recordSize;
-    if (index >= out.size())
-      continue;
-    out[index] = name;
+    out[index] = text.split('\0').first;
   }
 }
 
@@ -709,7 +725,7 @@ parseDesc(Ctx &ctx, const InputSectionBase &desc,
     std::vector<PPSpecNames> specNames;
     for (const auto *sec : sectionsIt->second) {
       std::vector<StringRef> names(sec->getSize() / specRecordSize(ctx));
-      invokeOnRelocs(*sec, readSpecsNames<ELFT>, *sec->file, names);
+      invokeOnRelocs(*sec, readSpecsNames<ELFT>, *sec->file, *sec, names);
       specNames.push_back({sec, std::move(names)});
     }
     result.specsSizes.push_back(specSize);
