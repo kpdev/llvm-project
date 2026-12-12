@@ -81,5 +81,11 @@ jobs:
       - name: Run PPC pointer compatibility Sema regression
         run: build/bin/llvm-lit -v clang/test/Sema/pp-ext-pointer-compat.c
 
+      - name: Build serialization unit tests
+        run: cmake --build build --target SerializationTests --parallel 2
+
+      - name: Run PPC parameter metadata PCH serialization test
+        run: build/bin/SerializationTests --gtest_filter=PPExtParmVarDeclTest.*
+
       - name: Run LLD PPC metadata and runtime tests
         run: build/bin/llvm-lit -v lld/test/ELF/pp-table-invalid-desc.s lld/test/ELF/pp-table-invalid-impl.s lld/test/ELF/pp-table-invalid-specs.s lld/test/ELF/pp-table-marker-end.s lld/test/ELF/pp-table-ifunc.s lld/test/ELF/pp-table-symbol-interposition.s lld/test/ELF/pp-table-runtime-interposition.s
