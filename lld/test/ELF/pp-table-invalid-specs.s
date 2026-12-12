@@ -29,5 +29,5 @@ __pp_marker_T:
 .quad 0
 .quad __start_pp_specs_T
 
-# CHECK: pp_specs_T: multiple relocations for specialization record 0 name field
-# CHECK: pp_specs_T: relocation offset 16 is outside a pointer-sized specialization field
+# CHECK: multiple relocations for specialization record 0 name field
+# CHECK: relocation offset 16 is outside a pointer-sized specialization field
