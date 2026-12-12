@@ -9047,7 +9047,9 @@ static bool IsInvalidCmseNSCallConversion(Sema &S, QualType FromType,
 // containing the base name (with "__" separator) in its mangled name.
 static bool IsPPExtCompatiblePointerPair(const RecordDecl *LHSDRD,
                                          const RecordDecl *RHSDRD) {
-  if (!LHSDRD && !RHSDRD)
+  // A mixed record/non-record pointer pair is not PP-extension compatible.
+  // Check both declarations before inspecting either record's fields.
+  if (!LHSDRD || !RHSDRD)
     return false;
 
   auto IsGeneralization = [](const RecordDecl *RD) -> bool {
