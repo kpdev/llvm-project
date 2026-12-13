@@ -14,11 +14,11 @@
 
 // CHECK-LL: struct Generalization definition
 // CHECK-LL: load 'double'
-// CHECK-LL: __pp_specialization_type 'int'
+// CHECK-LL: __pp_specialization_type 'long'
 
 // CHECK-LL: %struct.Base1 = type { i32 }
 // CHECK-LL: %struct.Base2 = type { i32 }
-// CHECK-LL: %struct.Generalization = type { double, i32 }
+// CHECK-LL: %struct.Generalization = type { double, i64 }
 // CHECK-LL: %struct.__pp_struct_Generalization__Base1 = type { %struct.Generalization, %struct.Base1 }
 // CHECK-LL: %struct.__pp_struct_Generalization__Base2 = type { %struct.Generalization, %struct.Base2 }
 
@@ -103,7 +103,7 @@ void PrintFigure<Figure.Triangle* f>() {
 
 void test_type_tag(struct Figure* f)
 {
-    printf("[foo_test] f->__pp_specialization_type = %d\n", f->__pp_specialization_type);
+    printf("[foo_test] f->__pp_specialization_type = %ld\n", f->__pp_specialization_type);
 }
 
 struct Figure.Circle gfc;
@@ -137,7 +137,7 @@ int main() {
 
     struct RectangleCover rc;
     // CHECK-RT: RectangleCover tag: 0
-    printf("RectangleCover tag: %d\n",
+    printf("RectangleCover tag: %ld\n",
         rc.__pp_specialization_type);
     // CHECK-RT:      [foo_test] f->__pp_specialization_type = 1
     test_type_tag(&rc.fc);
@@ -190,9 +190,9 @@ int main() {
     // CHECK-RT-NEXT: fc.__pp_specialization_type = 1
     // CHECK-RT-NEXT: fr.__pp_specialization_type = 2
     // CHECK-RT-NEXT: ft.__pp_specialization_type = 3
-    printf("fc.__pp_specialization_type = %d\n", fc.__pp_specialization_type);
-    printf("fr.__pp_specialization_type = %d\n", fr.__pp_specialization_type);
-    printf("ft.__pp_specialization_type = %d\n", ft.__pp_specialization_type);
+    printf("fc.__pp_specialization_type = %ld\n", fc.__pp_specialization_type);
+    printf("fr.__pp_specialization_type = %ld\n", fr.__pp_specialization_type);
+    printf("ft.__pp_specialization_type = %ld\n", ft.__pp_specialization_type);
 
     struct Figure.Circle fc2;
     struct Figure.Rectangle fr2;
@@ -205,9 +205,9 @@ int main() {
     // CHECK-RT-NEXT: fc2.__pp_specialization_type = 1
     // CHECK-RT-NEXT: fr2.__pp_specialization_type = 2
     // CHECK-RT-NEXT: ft2.__pp_specialization_type = 3
-    printf("fc2.__pp_specialization_type = %d\n", fc2.__pp_specialization_type);
-    printf("fr2.__pp_specialization_type = %d\n", fr2.__pp_specialization_type);
-    printf("ft2.__pp_specialization_type = %d\n", ft2.__pp_specialization_type);
+    printf("fc2.__pp_specialization_type = %ld\n", fc2.__pp_specialization_type);
+    printf("fr2.__pp_specialization_type = %ld\n", fr2.__pp_specialization_type);
+    printf("ft2.__pp_specialization_type = %ld\n", ft2.__pp_specialization_type);
 
     struct BaseObject.NewObject obj;
     obj.a = 101;
@@ -223,15 +223,15 @@ int main() {
     struct BaseObject.NewObject* obj3 = malloc(sizeof(struct BaseObject.NewObject));
     init_spec(BaseObject.NewObject, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 1
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     init_spec(BaseObject.Circle, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 3
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     init_spec(BaseObject, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 0
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     // CHECK-RT-NEXT: fig_spec_count = 5
     int fig_spec_count = get_spec_size(Figure);
@@ -250,13 +250,13 @@ int main() {
     // CHECK-RT-NEXT: Default
     for (int i = 0; i < fig_spec_count; ++i) {
         struct Figure* created_ptr = get_spec_ptr(Figure, i);
-        printf("created_ptr->__pp_specialization_type = %d\n",
+        printf("created_ptr->__pp_specialization_type = %ld\n",
                 created_ptr->__pp_specialization_type);
         PrintFigure<created_ptr>();
     }
     // CHECK-RT-NEXT: created_ptr->__pp_specialization_type = 1
     struct Figure* created_ptr = get_spec_ptr(Figure, 1);
-    printf("created_ptr->__pp_specialization_type = %d\n",
+    printf("created_ptr->__pp_specialization_type = %ld\n",
             created_ptr->__pp_specialization_type);
 
     // CHECK-RT-NEXT: Trian+Trian cmp: 3
@@ -294,9 +294,9 @@ int main() {
 
     struct MammalGroup.elephant mammal_elephant;
     // CHECK-RT-NEXT: mammal_elephant [1]
-    printf("mammal_elephant [%d]\n", mammal_elephant.__pp_specialization_type);
+    printf("mammal_elephant [%ld]\n", mammal_elephant.__pp_specialization_type);
     // CHECK-RT-NEXT: mammal_elephant inner [2]
-    printf("mammal_elephant inner [%d]\n", mammal_elephant.@.__pp_specialization_type);
+    printf("mammal_elephant inner [%ld]\n", mammal_elephant.@.__pp_specialization_type);
 
     // Check typedefs usage (compilation only)
     MammalGroup.elephant mammal_elephant2;
