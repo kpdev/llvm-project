@@ -6566,7 +6566,7 @@ void CodeGenModule::PPExtInitGenOrSpec(llvm::InsertPosition IPoint,
       HeadRecTy, HeadElem, IdxsTagField, "pp_spec_type", IPoint);
 
   // Store tag
-  auto ASTIntTy = getContext().IntTy;
+  auto ASTIntTy = getContext().LongTy;
   auto IntTy = getTypes().ConvertTypeForMem(ASTIntTy);
   llvm::Value *InitVal = IsFullGeneralization
                              ? PPExtGetTagValue(Name)
@@ -6798,27 +6798,40 @@ llvm::GlobalVariable* CodeGenModule::PPExtGetOrCreateSpecMarker(StringRef Name) 
   return marker;
 }
 
+// Stable specialization identity for independently linked ELF DSOs.
+// The full PPC struct identifier is hashed rather than using the link-local
+// dense tag assigned by LLD. FNV-1a is deterministic across processes and
+// toolchains; a zero result is reserved for the unspecialized generalization.
+static uint64_t PPExtStableTagValue(StringRef Name) {
+  uint64_t Hash = UINT64_C(14695981039346656037);
+  for (char C : Name) {
+    Hash ^= static_cast<unsigned char>(C);
+    Hash *= UINT64_C(1099511628211);
+  }
+  return Hash ? Hash : 1;
+}
+
 llvm::Constant *CodeGenModule::PPExtGetTagValue(StringRef StructName) {
-  // Absolute symbol defined by the linker, its value is the tag
+  // The base/generalization value is zero in every DSO. Specializations use a
+  // stable identity in PIC code; non-PIC executables keep the existing dense
+  // LLD numbering for backwards-compatible local dispatch tables.
+  if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+    uint64_t Tag = IsPPStructSpecialization(StructName)
+                       ? PPExtStableTagValue(StructName)
+                       : 0;
+    return llvm::ConstantInt::get(Int64Ty, Tag);
+  }
+
   std::string name = ManglePPTagValue(StructName);
   auto *sym = getModule().getGlobalVariable(name);
   if (!sym) {
     sym = new llvm::GlobalVariable(getModule(), Int8Ty, false,
                                    llvm::GlobalValue::ExternalLinkage, nullptr,
                                    name);
-    // The linker defines this as an absolute symbol whose value is the
-    // specialization tag. In PIC code, a direct PC-relative reference to an
-    // absolute symbol is not representable on x86-64 (R_X86_64_PC32 rejects
-    // SHN_ABS). Keep the declaration preemptible so codegen accesses it
-    // through the GOT; LLD can then resolve the GOT entry to the final tag.
-    if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
-      sym->setVisibility(llvm::GlobalValue::DefaultVisibility);
-    } else {
-      sym->setVisibility(llvm::GlobalValue::HiddenVisibility);
-      sym->setDSOLocal(true);
-    }
+    sym->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    sym->setDSOLocal(true);
   }
-  return llvm::ConstantExpr::getPtrToInt(sym, IntTy);
+  return llvm::ConstantExpr::getPtrToInt(sym, Int64Ty);
 }
 
 llvm::Value *CodeGenModule::PPExtGetSpecsCount(llvm::BasicBlock *BB,
@@ -6854,11 +6867,10 @@ CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
         llvm::ConstantInt::get(Int32Ty, genParam.IdxOfTypeTag)};
     auto *tagPtr = llvm::GetElementPtrInst::CreateInBounds(
         genRecTy, F->getArg(genParam.ParamIdx), tagIdxs, "", BB);
-    auto *tag = new llvm::LoadInst(IntTy, tagPtr, "", BB);
-    auto *tag64 = new llvm::ZExtInst(tag, Int64Ty, "", BB);
+    auto *tag = new llvm::LoadInst(Int64Ty, tagPtr, "", BB);
 
     auto *scaled = llvm::BinaryOperator::CreateMul(index, count, "", BB);
-    index = llvm::BinaryOperator::CreateAdd(scaled, tag64, "", BB);
+    index = llvm::BinaryOperator::CreateAdd(scaled, tag, "", BB);
   }
   return index;
 }
@@ -6907,7 +6919,7 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
         auto *Arg1 = FSpec->getArg(0);
         auto *Arg2 = FSpec->getArg(1);
         auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
-        auto ASTIntTy = getContext().IntTy;
+        auto ASTIntTy = getContext().LongTy;
         auto CGIntTy = getTypes().ConvertTypeForMem(ASTIntTy);
         auto *RetVal = new llvm::AllocaInst(CGIntTy, 0, "retval", BB);
         auto *Tag1 = llvm::GetElementPtrInst::CreateInBounds(
