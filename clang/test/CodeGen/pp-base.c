@@ -28,7 +28,7 @@
 // CHECK-AST-NEXT:| `-FieldDecl {{.*}} j 'int'
 // CHECK-AST-NEXT:|-RecordDecl {{.*}} struct Generalization definition
 // CHECK-AST-NEXT:| |-FieldDecl {{.*}} referenced load 'double'
-// CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_specialization_type 'int'
+// CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_specialization_type 'long'
 // CHECK-AST-NEXT:|-RecordDecl {{.*}} struct __pp_struct_Generalization__Base1 definition
 // CHECK-AST-NEXT:| |-FieldDecl {{.*}} referenced __pp_head 'struct Generalization':'struct Generalization'
 // CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_tail 'struct Base1':'struct Base1'
