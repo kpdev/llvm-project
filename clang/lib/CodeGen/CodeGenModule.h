@@ -1897,7 +1897,8 @@ private:
       llvm::Function *F, StringRef FnName,
       const FunctionDecl::MMParams &Gens);
   llvm::StructType *PPExtEmitHandlerRegistry(
-      StringRef MMName, const FunctionDecl::MMParams &Gens);
+      llvm::Function *OwnerMethod, StringRef MMName,
+      const FunctionDecl::MMParams &Gens);
   void PPExtEmitHandlerRegistrationCtor(
       llvm::Function *Handler, StringRef MMName,
       const FunctionDecl::MMParams &Gens);
