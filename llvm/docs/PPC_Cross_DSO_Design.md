@@ -75,9 +75,25 @@ void __pp_register_module(const struct PPModuleDescriptor *);
 
 The module descriptor should carry an ABI version and references to the DSO's metadata records. The implementation can use per-DSO section boundaries or explicit arrays emitted by Clang/LLD. The registration operation must be idempotent for duplicate COMDAT/ODR records and must not require other DSOs to have registered first.
 
-A single process-wide registry is required. The most direct deployment model is a common shared PPC runtime library, linked as a dependency of all participating PPC DSOs and the executable. Statically embedding independent registry instances into each DSO would not work.
+A single process-wide registry is required. A common-runtime design requires one process-wide instance (for example, a shared PPC runtime library). Statically embedding independent copies into each DSO would not work. The per-owner registry alternative above avoids this common dependency but still requires one authoritative registry instance for each externally visible owner.
+
+### 4.1 Per-owner registries (alternative to a common runtime DSO)
+
+A second architecture is to place registration state in the DSO that owns the relevant entity:
+
+- The generalization-owning DSO exports a registration API and owns the specialization registry for that generalization.
+- The DSO that defines a multimethod's default implementation owns its handler registry and exports a method-specific registration API.
+- A contributor DSO emits references to those owner APIs and registers its type/handler records from compiler-generated initialization.
+- The method wrapper in the owning DSO queries its own method registry; it does not need to discover every loaded DSO.
+
+This avoids requiring every PPC program to link a separate common runtime DSO. It does, however, require exported owner-side registration symbols, strong linkage/visibility rules, and a well-defined owner for each externally visible generalization and multimethod. Contributor DSOs must have a dependency path that makes the owner DSO available at startup. Internal-linkage generalizations and methods cannot be extended across DSOs.
+
+Registration order can remain irrelevant if owner registries accept commutative contributions and dispatch starts only after startup initialization has completed. A registry can be frozen on first dispatch from application code.
+
+This design should be compared with a single common runtime registry. The common runtime centralizes identity validation and multi-axis lookup but introduces a shared runtime dependency and packaging/link-driver work. Per-owner registries reduce packaging requirements but distribute registry code and ABI entry points across owner DSOs. A hybrid is also possible: one common runtime implementation with registries keyed by owner descriptors.
 
 ### 4.2 Stable cross-DSO identities
+
 
 The current numeric tag is assigned by the linker from local section order. It must not be used as a globally meaningful identity.
 
@@ -122,7 +138,7 @@ A DSO that contributes handlers remains loaded for the process lifetime. There i
 
 ## 5. ABI questions to resolve before implementation
 
-1. Is a stable numeric type ID or a pointer to a type descriptor the better object-tag representation?
+1. Should object tags remain link-independent integer IDs (with a defined width and collision policy), become pointers to per-DSO type descriptors, or be assigned densely by a startup-frozen owner registry? The current injected field is `int`, and LLD currently supplies link-local dense values; neither property can be assumed to remain valid without an explicit design.
 2. What canonical type identity and layout fingerprint are required to reject incompatible definitions?
 3. How are generalizations with internal linkage treated? They should remain local to their link unit unless explicitly exported.
 4. What constitutes a multimethod identity when non-dispatch parameters, return types, calling conventions, or overloads differ?
