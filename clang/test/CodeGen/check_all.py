@@ -59,6 +59,7 @@ def main():
         "pp-init.c",
         "pp-array-tags.c",
         "pp-linked.c",
+        "pp-cross-dso-baseline.c",
         "pp-tagged-generalization.c",
         "pp-tagged-create_spec.c",
         "pp-mm.c",
