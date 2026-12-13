@@ -28,14 +28,14 @@ void Print1<struct FigureTag.r_tag* f>() {
 }
 
 void SimpleFun(struct FigureTag.tag_c* f) {
-    printf("SimpleFun: %d %d\n",
+    printf("SimpleFun: %ld %d\n",
         f->__pp_specialization_type,
         f->@->r);
 }
 
 
 void SimpleFunR(struct FigureTag.r_tag* f) {
-    printf("SimpleFunR: %d %d %d\n",
+    printf("SimpleFunR: %ld %d %d\n",
         f->__pp_specialization_type,
         f->@->w,
         f->@->h);

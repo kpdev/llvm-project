@@ -14,11 +14,11 @@
 
 // CHECK-LL: struct Generalization definition
 // CHECK-LL: load 'double'
-// CHECK-LL: __pp_specialization_type 'int'
+// CHECK-LL: __pp_specialization_type 'long'
 
 // CHECK-LL: %struct.Base1 = type { i32 }
 // CHECK-LL: %struct.Base2 = type { i32 }
-// CHECK-LL: %struct.Generalization = type { double, i32 }
+// CHECK-LL: %struct.Generalization = type { double, i64 }
 // CHECK-LL: %struct.__pp_struct_Generalization__Base1 = type { %struct.Generalization, %struct.Base1 }
 // CHECK-LL: %struct.__pp_struct_Generalization__Base2 = type { %struct.Generalization, %struct.Base2 }
 
@@ -28,7 +28,7 @@
 // CHECK-AST-NEXT:| `-FieldDecl {{.*}} j 'int'
 // CHECK-AST-NEXT:|-RecordDecl {{.*}} struct Generalization definition
 // CHECK-AST-NEXT:| |-FieldDecl {{.*}} referenced load 'double'
-// CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_specialization_type 'int'
+// CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_specialization_type 'long'
 // CHECK-AST-NEXT:|-RecordDecl {{.*}} struct __pp_struct_Generalization__Base1 definition
 // CHECK-AST-NEXT:| |-FieldDecl {{.*}} referenced __pp_head 'struct Generalization':'struct Generalization'
 // CHECK-AST-NEXT:| `-FieldDecl {{.*}} referenced __pp_tail 'struct Base1':'struct Base1'
@@ -103,7 +103,7 @@ void PrintFigure<Figure.Triangle* f>() {
 
 void test_type_tag(struct Figure* f)
 {
-    printf("[foo_test] f->__pp_specialization_type = %d\n", f->__pp_specialization_type);
+    printf("[foo_test] f->__pp_specialization_type = %ld\n", f->__pp_specialization_type);
 }
 
 struct Figure.Circle gfc;
@@ -137,7 +137,7 @@ int main() {
 
     struct RectangleCover rc;
     // CHECK-RT: RectangleCover tag: 0
-    printf("RectangleCover tag: %d\n",
+    printf("RectangleCover tag: %ld\n",
         rc.__pp_specialization_type);
     // CHECK-RT:      [foo_test] f->__pp_specialization_type = 1
     test_type_tag(&rc.fc);
@@ -190,9 +190,9 @@ int main() {
     // CHECK-RT-NEXT: fc.__pp_specialization_type = 1
     // CHECK-RT-NEXT: fr.__pp_specialization_type = 2
     // CHECK-RT-NEXT: ft.__pp_specialization_type = 3
-    printf("fc.__pp_specialization_type = %d\n", fc.__pp_specialization_type);
-    printf("fr.__pp_specialization_type = %d\n", fr.__pp_specialization_type);
-    printf("ft.__pp_specialization_type = %d\n", ft.__pp_specialization_type);
+    printf("fc.__pp_specialization_type = %ld\n", fc.__pp_specialization_type);
+    printf("fr.__pp_specialization_type = %ld\n", fr.__pp_specialization_type);
+    printf("ft.__pp_specialization_type = %ld\n", ft.__pp_specialization_type);
 
     struct Figure.Circle fc2;
     struct Figure.Rectangle fr2;
@@ -205,9 +205,9 @@ int main() {
     // CHECK-RT-NEXT: fc2.__pp_specialization_type = 1
     // CHECK-RT-NEXT: fr2.__pp_specialization_type = 2
     // CHECK-RT-NEXT: ft2.__pp_specialization_type = 3
-    printf("fc2.__pp_specialization_type = %d\n", fc2.__pp_specialization_type);
-    printf("fr2.__pp_specialization_type = %d\n", fr2.__pp_specialization_type);
-    printf("ft2.__pp_specialization_type = %d\n", ft2.__pp_specialization_type);
+    printf("fc2.__pp_specialization_type = %ld\n", fc2.__pp_specialization_type);
+    printf("fr2.__pp_specialization_type = %ld\n", fr2.__pp_specialization_type);
+    printf("ft2.__pp_specialization_type = %ld\n", ft2.__pp_specialization_type);
 
     struct BaseObject.NewObject obj;
     obj.a = 101;
@@ -223,15 +223,15 @@ int main() {
     struct BaseObject.NewObject* obj3 = malloc(sizeof(struct BaseObject.NewObject));
     init_spec(BaseObject.NewObject, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 1
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     init_spec(BaseObject.Circle, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 3
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     init_spec(BaseObject, obj3);
     // CHECK-RT-NEXT: obj3.__pp_specialization_type = 0
-    printf("obj3.__pp_specialization_type = %d\n", obj3->__pp_specialization_type);
+    printf("obj3.__pp_specialization_type = %ld\n", obj3->__pp_specialization_type);
 
     // CHECK-RT-NEXT: fig_spec_count = 5
     int fig_spec_count = get_spec_size(Figure);
@@ -250,42 +250,42 @@ int main() {
     // CHECK-RT-NEXT: Default
     for (int i = 0; i < fig_spec_count; ++i) {
         struct Figure* created_ptr = get_spec_ptr(Figure, i);
-        printf("created_ptr->__pp_specialization_type = %d\n",
+        printf("created_ptr->__pp_specialization_type = %ld\n",
                 created_ptr->__pp_specialization_type);
         PrintFigure<created_ptr>();
     }
     // CHECK-RT-NEXT: created_ptr->__pp_specialization_type = 1
     struct Figure* created_ptr = get_spec_ptr(Figure, 1);
-    printf("created_ptr->__pp_specialization_type = %d\n",
+    printf("created_ptr->__pp_specialization_type = %ld\n",
             created_ptr->__pp_specialization_type);
 
     // CHECK-RT-NEXT: Trian+Trian cmp: 3
-    int res_cmp1 = spec_index_cmp(&ft, &ft);
-    printf("Trian+Trian cmp: %d\n", res_cmp1);
+    long res_cmp1 = spec_index_cmp(&ft, &ft);
+    printf("Trian+Trian cmp: %ld\n", res_cmp1);
 
     // CHECK-RT-NEXT: Rect+Rect cmp: 2
-    int res_cmp2 = spec_index_cmp(&fr, &fr);
-    printf("Rect+Rect cmp: %d\n", res_cmp2);
+    long res_cmp2 = spec_index_cmp(&fr, &fr);
+    printf("Rect+Rect cmp: %ld\n", res_cmp2);
 
     // CHECK-RT-NEXT: Circ+Circ2 cmp: 1
-    int res_cmp3 = spec_index_cmp(&fc, &fc2);
-    printf("Circ+Circ2 cmp: %d\n", res_cmp3);
+    long res_cmp3 = spec_index_cmp(&fc, &fc2);
+    printf("Circ+Circ2 cmp: %ld\n", res_cmp3);
 
     // CHECK-RT-NEXT: Circ+Rect cmp: -1
-    int res_cmp4 = spec_index_cmp(&fc, &fr);
-    printf("Circ+Rect cmp: %d\n", res_cmp4);
+    long res_cmp4 = spec_index_cmp(&fc, &fr);
+    printf("Circ+Rect cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: Rect+Circ cmp: -1
     res_cmp4 = spec_index_cmp(&fr, &fc);
-    printf("Rect+Circ cmp: %d\n", res_cmp4);
+    printf("Rect+Circ cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: PtrToCirc+Circ cmp: 1
     res_cmp4 = spec_index_cmp(created_ptr, &fc);
-    printf("PtrToCirc+Circ cmp: %d\n", res_cmp4);
+    printf("PtrToCirc+Circ cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: PtrToCirc+Rect cmp: -1
     res_cmp4 = spec_index_cmp(created_ptr, &fr);
-    printf("PtrToCirc+Rect cmp: %d\n", res_cmp4);
+    printf("PtrToCirc+Rect cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: Checked usage spec_index_cmp in condition
     if (spec_index_cmp(&fc, &fc) >= 0) {
@@ -294,9 +294,9 @@ int main() {
 
     struct MammalGroup.elephant mammal_elephant;
     // CHECK-RT-NEXT: mammal_elephant [1]
-    printf("mammal_elephant [%d]\n", mammal_elephant.__pp_specialization_type);
+    printf("mammal_elephant [%ld]\n", mammal_elephant.__pp_specialization_type);
     // CHECK-RT-NEXT: mammal_elephant inner [2]
-    printf("mammal_elephant inner [%d]\n", mammal_elephant.@.__pp_specialization_type);
+    printf("mammal_elephant inner [%ld]\n", mammal_elephant.@.__pp_specialization_type);
 
     // Check typedefs usage (compilation only)
     MammalGroup.elephant mammal_elephant2;

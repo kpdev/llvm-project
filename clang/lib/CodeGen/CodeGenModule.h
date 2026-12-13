@@ -1893,6 +1893,15 @@ private:
                            const FunctionDecl::MMParams &Gens);
   void PPExtEmitDescRecord(llvm::Function *F, llvm::Function *DefaultHandler,
                            const FunctionDecl::MMParams &Gens);
+  void PPExtEmitDescRecordForSpecialization(
+      llvm::Function *F, StringRef FnName,
+      const FunctionDecl::MMParams &Gens);
+  llvm::StructType *PPExtEmitHandlerRegistry(
+      llvm::Function *OwnerMethod, StringRef MMName,
+      const FunctionDecl::MMParams &Gens);
+  void PPExtEmitHandlerRegistrationCtor(
+      llvm::Function *Handler, StringRef MMName,
+      const FunctionDecl::MMParams &Gens);
   llvm::Function *
   ExtractDefaultPPMMImplementation(llvm::Function *F,
                                    const clang::FunctionDecl *FD);

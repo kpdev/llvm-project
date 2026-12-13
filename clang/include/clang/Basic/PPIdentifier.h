@@ -241,6 +241,20 @@ inline std::string ManglePPTagValue(StringRef StructName) {
   return (Twine(kPPTagValuePrefix) + StructName).str();
 }
 
+/// Per-owner handler registry symbols used by the startup-loaded DSO ABI.
+inline std::string ManglePPRegistryNode(StringRef MMName) {
+  return (Twine("pp.registry.node.v1.") + MMName).str();
+}
+inline std::string ManglePPRegistryHead(StringRef MMName) {
+  return (Twine("__pp_registry_head_v1_") + MMName).str();
+}
+inline std::string ManglePPRegisterHandler(StringRef MMName) {
+  return (Twine("__pp_register_handler_v1_") + MMName).str();
+}
+inline std::string ManglePPHandlerCtor(StringRef HandlerName) {
+  return (Twine("__pp_register_ctor_") + HandlerName).str();
+}
+
 inline std::string ManglePPDefaultHandler(StringRef FnName) {
   return (Twine(kPPDefaultPrefix) + FnName).str();
 }
