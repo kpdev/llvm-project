@@ -5025,7 +5025,9 @@ Parser::TryParsePPExt(Decl *TagDecl, SmallVector<Decl *, 32> &FieldDecls) {
   ConsumeAnyToken();
 
   ParsedAttributes FieldAttrs(AttrFactory);
-  FieldGenerator(kPPSpecTypeFieldName, DeclSpec::TST_int, TagDecl, nullptr,
+  // Cross-DSO specialization identities are stable 64-bit values, not
+  // per-link dense integers. The first implementation targets x86-64 ELF LP64.
+  FieldGenerator(kPPSpecTypeFieldName, DeclSpec::TST_long, TagDecl, nullptr,
                  FieldDecls, FieldAttrs, false);
 
   return Result;
