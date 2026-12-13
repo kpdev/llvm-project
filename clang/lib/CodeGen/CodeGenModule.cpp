@@ -6466,6 +6466,11 @@ void CodeGenModule::AddPPSpecialization(llvm::Function *F,
                          GP.PVD->PPExtIsIdentGenAsSpec()};
       }));
   PPExtEmitImplRecord(F, BaseName, Gens);
+  if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+    std::string MethodId = ManglePPMM(BaseName, Gens.ParamsList.size());
+    PPExtEmitHandlerRegistrationCtor(F, MethodId, Gens);
+    PPExtEmitDescRecordForSpecialization(F, BaseName, Gens);
+  }
 }
 
 void CodeGenModule::PPExtEmitImplRecord(llvm::Function *F, StringRef FnName,
