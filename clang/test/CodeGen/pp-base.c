@@ -260,32 +260,32 @@ int main() {
             created_ptr->__pp_specialization_type);
 
     // CHECK-RT-NEXT: Trian+Trian cmp: 3
-    int res_cmp1 = spec_index_cmp(&ft, &ft);
-    printf("Trian+Trian cmp: %d\n", res_cmp1);
+    long res_cmp1 = spec_index_cmp(&ft, &ft);
+    printf("Trian+Trian cmp: %ld\n", res_cmp1);
 
     // CHECK-RT-NEXT: Rect+Rect cmp: 2
-    int res_cmp2 = spec_index_cmp(&fr, &fr);
-    printf("Rect+Rect cmp: %d\n", res_cmp2);
+    long res_cmp2 = spec_index_cmp(&fr, &fr);
+    printf("Rect+Rect cmp: %ld\n", res_cmp2);
 
     // CHECK-RT-NEXT: Circ+Circ2 cmp: 1
-    int res_cmp3 = spec_index_cmp(&fc, &fc2);
-    printf("Circ+Circ2 cmp: %d\n", res_cmp3);
+    long res_cmp3 = spec_index_cmp(&fc, &fc2);
+    printf("Circ+Circ2 cmp: %ld\n", res_cmp3);
 
     // CHECK-RT-NEXT: Circ+Rect cmp: -1
-    int res_cmp4 = spec_index_cmp(&fc, &fr);
-    printf("Circ+Rect cmp: %d\n", res_cmp4);
+    long res_cmp4 = spec_index_cmp(&fc, &fr);
+    printf("Circ+Rect cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: Rect+Circ cmp: -1
     res_cmp4 = spec_index_cmp(&fr, &fc);
-    printf("Rect+Circ cmp: %d\n", res_cmp4);
+    printf("Rect+Circ cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: PtrToCirc+Circ cmp: 1
     res_cmp4 = spec_index_cmp(created_ptr, &fc);
-    printf("PtrToCirc+Circ cmp: %d\n", res_cmp4);
+    printf("PtrToCirc+Circ cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: PtrToCirc+Rect cmp: -1
     res_cmp4 = spec_index_cmp(created_ptr, &fr);
-    printf("PtrToCirc+Rect cmp: %d\n", res_cmp4);
+    printf("PtrToCirc+Rect cmp: %ld\n", res_cmp4);
 
     // CHECK-RT-NEXT: Checked usage spec_index_cmp in condition
     if (spec_index_cmp(&fc, &fc) >= 0) {
