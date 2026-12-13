@@ -117,6 +117,7 @@ struct PPStructInitDesc {
   const RecordDecl *RD;
   const PPStructType Type;
   int Idx;
+  SmallVector<unsigned, 4> ArrayIndices;
 };
 
 PPStructType PPExtGetStructType(const RecordDecl *RD) {
@@ -150,15 +151,31 @@ std::vector<PPStructInitDesc> PPExtGetRDListToInit(const RecordDecl *RD) {
   for (auto FieldIter = RDHead->field_begin(); FieldIter != RDHead->field_end();
        ++Index, ++FieldIter) {
     auto FieldType = FieldIter->getType();
-    RecordDecl *RDField =
-        FieldType.getCanonicalType().getTypePtr()->getAsRecordDecl();
-    if (RDField) {
-      auto StrTy = PPExtGetStructType(RDField);
-      if (StrTy != PPStructType::Default) {
-        Result.emplace_back(
-            PPStructInitDesc{*FieldIter, RDField, StrTy, Index});
+    SmallVector<unsigned, 4> ArrayIndices;
+    auto CollectPPRecords = [&](auto &&Self, QualType CurrentType) -> void {
+      CurrentType = CurrentType.getCanonicalType();
+      if (const auto *ArrayTy =
+              dyn_cast<ConstantArrayType>(CurrentType.getTypePtr())) {
+        uint64_t Count = ArrayTy->getSize().getZExtValue();
+        for (uint64_t I = 0; I != Count; ++I) {
+          ArrayIndices.push_back(static_cast<unsigned>(I));
+          Self(Self, ArrayTy->getElementType());
+          ArrayIndices.pop_back();
+        }
+        return;
       }
-    }
+
+      const RecordDecl *RDField =
+          CurrentType.getTypePtr()->getAsRecordDecl();
+      if (!RDField)
+        return;
+
+      auto StrTy = PPExtGetStructType(RDField);
+      if (StrTy != PPStructType::Default)
+        Result.emplace_back(PPStructInitDesc{
+            *FieldIter, RDField, StrTy, Index, ArrayIndices});
+    };
+    CollectPPRecords(CollectPPRecords, FieldType);
   }
 
   return Result;
@@ -6559,46 +6576,45 @@ void CodeGenModule::PPExtInitGenOrSpec(llvm::InsertPosition IPoint,
 
 void CodeGenModule::PPExtInitStackAllocatedVars(llvm::Function *F) {
   for (auto &Inst : instructions(F)) {
-    if (isa<llvm::AllocaInst>(Inst)) {
-      auto AInst = dyn_cast<llvm::AllocaInst>(&Inst);
-      auto ATy = AInst->getAllocatedType();
-      if (!ATy->isStructTy()) {
-        continue;
-      }
-      auto *AStructTy = cast<llvm::StructType>(ATy);
-      if (!AStructTy->hasName()) {
-        continue;
-      }
-      auto ATyName = AStructTy->getName();
-      StringRef Name = ATyName.split(".").second;
-      auto *Ty = PPExtGetTypeByName(Name);
-      if (!Ty) {
-        // Anonimous type
-        continue;
-      }
-      auto *RecordTy = Ty->getAsRecordDecl();
-      assert(RecordTy);
-      auto RDType = PPExtGetStructType(RecordTy);
-      if (RDType == PPStructType::Default) {
-        continue;
-      }
+    auto *AInst = dyn_cast<llvm::AllocaInst>(&Inst);
+    if (!AInst)
+      continue;
 
-      PPExtInitTypeTagsRecursively(Name, AInst, ++Inst.getIterator());
-    }
+    // Fixed-size arrays are represented by nested LLVM array types. Find the
+    // record type at the leaf before deciding whether this alloca needs PPC
+    // tag initialization.
+    llvm::Type *LeafTy = AInst->getAllocatedType();
+    while (auto *ArrayTy = dyn_cast<llvm::ArrayType>(LeafTy))
+      LeafTy = ArrayTy->getElementType();
+
+    auto *AStructTy = dyn_cast<llvm::StructType>(LeafTy);
+    if (!AStructTy || !AStructTy->hasName())
+      continue;
+
+    StringRef Name = AStructTy->getName().split(".").second;
+    auto *Ty = PPExtGetTypeByName(Name);
+    if (!Ty)
+      continue;
+
+    auto *RecordTy = Ty->getAsRecordDecl();
+    if (!RecordTy)
+      continue;
+    if (PPExtGetStructType(RecordTy) == PPStructType::Default)
+      continue;
+
+    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst,
+                                  ++Inst.getIterator());
   }
 }
 
 void CodeGenModule::PPExtInitGlobVar(llvm::GlobalVariable *GV) {
-  auto *VTy = GV->getValueType();
-  if (!VTy->isStructTy()) {
-    return;
-  }
+  llvm::Type *LeafTy = GV->getValueType();
+  while (auto *ArrayTy = dyn_cast<llvm::ArrayType>(LeafTy))
+    LeafTy = ArrayTy->getElementType();
 
-  auto *STy = cast<llvm::StructType>(VTy);
-  if (STy->isLiteral()) {
-    // Anonimous type
+  auto *STy = dyn_cast<llvm::StructType>(LeafTy);
+  if (!STy || STy->isLiteral())
     return;
-  }
 
   auto STyName = STy->getName();
   StringRef Name = STyName.split(".").second;
@@ -6694,7 +6710,7 @@ void CodeGenModule::PPExtEmitGlobalTags() {
                                       llvm::GlobalValue::InternalLinkage,
                                       ManglePPGvInit(gvName), &getModule());
     auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", fn);
-    PPExtInitTypeTagsRecursively(typeName, gv, bb);
+    PPExtInitTypeTagsForAggregate(gv->getValueType(), gv, bb);
 
     llvm::Constant *init = gv->getInitializer();
     for (auto &inst : *bb) {
@@ -7102,6 +7118,39 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
   PPExtEmitDescRecord(F, DefaultHandler, Generalizations);
 }
 
+void CodeGenModule::PPExtInitTypeTagsForAggregate(
+    llvm::Type *AggregateTy, llvm::Value *PtrToObj,
+    llvm::InsertPosition IPoint) {
+  if (auto *ArrayTy = dyn_cast<llvm::ArrayType>(AggregateTy)) {
+    llvm::Type *IndexTy = llvm::Type::getInt32Ty(getLLVMContext());
+    auto *Zero = llvm::ConstantInt::get(IndexTy, 0);
+    for (uint64_t I = 0; I != ArrayTy->getNumElements(); ++I) {
+      auto *Index = llvm::ConstantInt::get(IndexTy, I);
+      llvm::Value *Indices[] = {Zero, Index};
+      auto *Element = llvm::GetElementPtrInst::CreateInBounds(
+          ArrayTy, PtrToObj, Indices, "pp_array_element", IPoint);
+      PPExtInitTypeTagsForAggregate(ArrayTy->getElementType(), Element,
+                                    IPoint);
+    }
+    return;
+  }
+
+  auto *StructTy = dyn_cast<llvm::StructType>(AggregateTy);
+  if (!StructTy || StructTy->isLiteral() || !StructTy->hasName())
+    return;
+
+  StringRef Name = StructTy->getName().split(".").second;
+  auto *ASTTy = PPExtGetTypeByName(Name);
+  if (!ASTTy)
+    return;
+
+  auto *RecordTy = ASTTy->getAsRecordDecl();
+  if (!RecordTy || PPExtGetStructType(RecordTy) == PPStructType::Default)
+    return;
+
+  PPExtInitTypeTagsRecursively(Name, PtrToObj, IPoint);
+}
+
 void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
                                                  llvm::Value *PtrToObjForGEP,
                                                  llvm::InsertPosition IPoint) {
@@ -7189,8 +7238,14 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     for (auto &F : FieldsToInit) {
       llvm::APInt ApintIdx(32, F.Idx);
       auto *NumberIdx = llvm::ConstantInt::get(getLLVMContext(), ApintIdx);
-      llvm::Value *FieldIdxs[] = {Number0, NumberIdx};
-      // F.Idx is a field number in the head, not in the whole struct
+      // F.Idx is a field number in the head, not in the whole struct. Append
+      // constant array indices to reach each PPC record nested in that field.
+      SmallVector<llvm::Value *, 8> FieldIdxs;
+      FieldIdxs.push_back(Number0);
+      FieldIdxs.push_back(NumberIdx);
+      for (unsigned ArrayIdx : F.ArrayIndices)
+        FieldIdxs.push_back(llvm::ConstantInt::get(
+            llvm::Type::getInt32Ty(getLLVMContext()), ArrayIdx));
       auto *fieldElem = llvm::GetElementPtrInst::CreateInBounds(
           HeadRecTy, HeadElem, FieldIdxs, "pp_struct_field_to_init", IPoint);
       PPExtInitGenOrSpec(IPoint, F.RD->getName(), fieldElem);
