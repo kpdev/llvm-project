@@ -5,5 +5,5 @@ struct Circle { int radius; };
 Figure + < struct Circle; >;
 
 void VisitFigure<struct Figure.Circle *f>() {
-  printf("circle\\n");
+  printf("circle\n");
 }
