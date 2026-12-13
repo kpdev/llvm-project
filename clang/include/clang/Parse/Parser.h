@@ -1595,10 +1595,11 @@ private:
 
   void PPExtAddAlign8Attr(ParsedAttributes &Attrs);
 
-  void FieldGenerator(StringRef FieldName, DeclSpec::TST FieldType,
-                      Decl *TagDecl, RecordDecl *RD,
-                      SmallVector<Decl *, 32> &FieldDecls,
-                      const ParsedAttributes &Attrs, bool IsPointer);
+  void FieldGenerator(
+      StringRef FieldName, DeclSpec::TST FieldType, Decl *TagDecl,
+      RecordDecl *RD, SmallVector<Decl *, 32> &FieldDecls,
+      const ParsedAttributes &Attrs, bool IsPointer,
+      TypeSpecifierWidth Width = TypeSpecifierWidth::Unspecified);
   struct PPMangledNames {
     struct PPVariant {
       std::string VariantName;
