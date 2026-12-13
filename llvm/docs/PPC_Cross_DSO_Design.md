@@ -52,7 +52,7 @@ A contributor must have a link-time dependency on the owner DSO so the registrat
 
 For PIC code, Clang derives a deterministic 64-bit FNV-1a tag from the compiler's PPC specialization identifier. The unspecialized generalization value remains zero. The synthetic `__pp_specialization_type` field is widened from `int` to LP64 `long`, so all participating modules must be rebuilt together.
 
-This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled with the previous 32-bit tag layout are not ABI-compatible with this implementation. Non-PIC code continues to use LLD's dense local values, widened to the new field type.
+This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled with the previous 32-bit tag layout are not ABI-compatible with this implementation. Non-PIC code continues to use LLD's dense local values, widened to the new field type. The synthesized `spec_index_cmp` builtin also returns `long` so a matching 64-bit tag is not truncated; code assigning its result to `int` must be updated. The owner registry symbols carry a `v1` name prefix to make this prototype ABI distinguishable from future revisions.
 
 **This identity scheme is still provisional.** The current PPC naming model is not a complete canonical identity system, and the prototype does not yet perform a comprehensive cross-DSO layout fingerprint check. Hash collisions or same-named but ABI-incompatible record definitions must be rejected by a future versioned descriptor/registration contract before this can be treated as a stable ABI.
 
