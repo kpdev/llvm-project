@@ -7202,8 +7202,7 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
         // PP-EXT TODO: replace APInt's in other places to better API like here
         auto *NumberIdx = llvm::ConstantInt::get(Int32Ty, FieldIdx);
         auto *Number0 = llvm::ConstantInt::get(Int32Ty, 0);
-        auto *NumberM1 = llvm::ConstantInt::get(
-            llvm::cast<llvm::IntegerType>(CGIntTy), -1);
+        auto *NumberM1 = llvm::ConstantInt::get(Int64Ty, -1);
         llvm::Value *IdxsTagField[] = {Number0, NumberIdx};
         auto HeadQTy = RecordTy->getTypeForDecl()->getCanonicalTypeInternal();
         auto *HeadRecTy = getTypes().ConvertTypeForMem(HeadQTy);
