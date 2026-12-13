@@ -6503,15 +6503,285 @@ void CodeGenModule::PPExtEmitDescRecord(llvm::Function *F,
 
   auto *recordTy = llvm::ArrayType::get(VoidPtrTy, fields.size());
   std::string recordName = ManglePPDescRecord(F->getName());
-  // linkonce_odr + comdat: the multimethod may be emitted by several files,
-  // the linker must keep only one descriptor.
-  auto *record = new llvm::GlobalVariable(
-      getModule(), recordTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
-      llvm::ConstantArray::get(recordTy, fields), recordName);
+  auto *record = getModule().getNamedGlobal(recordName);
+  if (!record) {
+    record = new llvm::GlobalVariable(
+        getModule(), recordTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
+        llvm::ConstantArray::get(recordTy, fields), recordName);
+  } else {
+    // A specialized method may have emitted a placeholder descriptor earlier
+    // in this TU to keep the standalone DSO linkable. Replace it with the
+    // actual default-handler descriptor when the owner definition is seen.
+    record->setInitializer(llvm::ConstantArray::get(recordTy, fields));
+    record->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+  }
   record->setAlignment(llvm::MaybeAlign(8));
   record->setSection(ManglePPDescSection(DemanglePPMM(F->getName()).first));
   record->setComdat(getModule().getOrInsertComdat(recordName));
   addUsedGlobal(record);
+}
+
+void CodeGenModule::PPExtEmitDescRecordForSpecialization(
+    llvm::Function *F, StringRef FnName,
+    const FunctionDecl::MMParams &Gens) {
+  // The independent DSO link still needs a local descriptor so LLD can build
+  // its private legacy table. PIC dispatch does not use that table: the handler
+  // is registered with the owner DSO and the owner performs the lookup.
+  std::string MethodId = ManglePPMM(FnName, Gens.ParamsList.size());
+  std::string RecordName = ManglePPDescRecord(MethodId);
+  if (getModule().getNamedGlobal(RecordName))
+    return;
+
+  SmallVector<llvm::Constant *, 4> fields;
+  // This pointer only satisfies the legacy local table descriptor. The PIC
+  // dispatcher uses the owner registry and never calls this fallback.
+  fields.push_back(F);
+  for (const auto &genParam : Gens.ParamsList) {
+    auto *baseRD = genParam.BaseRD ? genParam.BaseRD : genParam.RD;
+    fields.push_back(getModule().getOrInsertGlobal(
+        ManglePPStartSpecs(baseRD->getName()), Int8PtrTy));
+  }
+
+  auto *recordTy = llvm::ArrayType::get(VoidPtrTy, fields.size());
+  auto *record = new llvm::GlobalVariable(
+      getModule(), recordTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
+      llvm::ConstantArray::get(recordTy, fields), RecordName);
+  record->setAlignment(llvm::MaybeAlign(8));
+  record->setSection(ManglePPDescSection(FnName));
+  record->setComdat(getModule().getOrInsertComdat(RecordName));
+  addUsedGlobal(record);
+}
+
+llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
+    StringRef MMName, const FunctionDecl::MMParams &Gens) {
+  // Each default-method owner provides the registry implementation. The
+  // registration symbol is exported; its state is private to this DSO.
+  std::string NodeTypeName = ManglePPRegistryNode(MMName);
+  auto *NodeTy =
+      llvm::StructType::getTypeByName(getLLVMContext(), NodeTypeName);
+  if (!NodeTy)
+    NodeTy = llvm::StructType::create(getLLVMContext(), NodeTypeName);
+  if (NodeTy->isOpaque()) {
+    SmallVector<llvm::Type *, 8> Fields;
+    Fields.push_back(VoidPtrTy); // next
+    Fields.push_back(VoidPtrTy); // handler
+    for (size_t I = 0; I < Gens.ParamsList.size(); ++I)
+      Fields.push_back(Int64Ty); // one stable specialization id per axis
+    NodeTy->setBody(Fields, /*isPacked=*/false);
+  }
+  assert(NodeTy->getNumElements() == Gens.ParamsList.size() + 2 &&
+         "PPC registry type reused with a different dispatch arity");
+
+  std::string HeadName = ManglePPRegistryHead(MMName);
+  auto *Head = getModule().getGlobalVariable(HeadName);
+  if (!Head) {
+    Head = new llvm::GlobalVariable(
+        getModule(), VoidPtrTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
+        llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(VoidPtrTy)),
+        HeadName);
+    Head->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    Head->setDSOLocal(true);
+    Head->setComdat(getModule().getOrInsertComdat(HeadName));
+    addUsedGlobal(Head);
+  }
+
+  std::string RegisterName = ManglePPRegisterHandler(MMName);
+  SmallVector<llvm::Type *, 8> RegisterArgs;
+  RegisterArgs.push_back(VoidPtrTy);
+  for (size_t I = 0; I < Gens.ParamsList.size(); ++I)
+    RegisterArgs.push_back(Int64Ty);
+  auto *RegisterTy =
+      llvm::FunctionType::get(VoidTy, RegisterArgs, /*isVarArg=*/false);
+  auto *RegisterFn = getModule().getFunction(RegisterName);
+  if (!RegisterFn) {
+    RegisterFn = llvm::Function::Create(
+        RegisterTy, llvm::GlobalValue::LinkOnceODRLinkage, RegisterName,
+        &getModule());
+  }
+  assert(RegisterFn->getFunctionType() == RegisterTy &&
+         "PPC registration function type mismatch");
+  RegisterFn->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+  RegisterFn->setVisibility(llvm::GlobalValue::DefaultVisibility);
+  RegisterFn->setDSOLocal(false);
+  RegisterFn->setComdat(getModule().getOrInsertComdat(RegisterName));
+  addUsedGlobal(RegisterFn);
+
+  if (!RegisterFn->empty()) {
+    return NodeTy;
+  }
+
+  auto *Entry = llvm::BasicBlock::Create(getLLVMContext(), "entry", RegisterFn);
+  auto *Loop = llvm::BasicBlock::Create(getLLVMContext(), "pp.lookup", RegisterFn);
+  auto *Check = llvm::BasicBlock::Create(getLLVMContext(), "pp.check", RegisterFn);
+  auto *Advance =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.advance", RegisterFn);
+  auto *Allocate =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.allocate", RegisterFn);
+  auto *Insert = llvm::BasicBlock::Create(getLLVMContext(), "pp.insert", RegisterFn);
+  auto *Duplicate =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.duplicate", RegisterFn);
+  auto *AllocFailure =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.alloc.failure", RegisterFn);
+
+  auto *Null = llvm::ConstantPointerNull::get(
+      llvm::cast<llvm::PointerType>(VoidPtrTy));
+  auto *OldHead = new llvm::LoadInst(VoidPtrTy, Head, "pp.head", Entry);
+  llvm::BranchInst::Create(Loop, Entry);
+
+  auto *Current = llvm::PHINode::Create(VoidPtrTy, 2, "pp.current", Loop);
+  Current->addIncoming(OldHead, Entry);
+  auto *IsNull = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp,
+      llvm::CmpInst::Predicate::ICMP_EQ, Current, Null, "pp.end", Loop);
+  llvm::BranchInst::Create(Allocate, Check, IsNull, Loop);
+
+  llvm::Value *Matches = llvm::ConstantInt::getTrue(getLLVMContext());
+  for (size_t I = 0; I < Gens.ParamsList.size(); ++I) {
+    llvm::Value *Indices[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, I + 2)};
+    auto *TagPtr = llvm::GetElementPtrInst::CreateInBounds(
+        NodeTy, Current, Indices, "pp.registered.tag", Check);
+    auto *RegisteredTag = new llvm::LoadInst(
+        Int64Ty, TagPtr, "pp.registered.tag.value", Check);
+    auto *ArgumentTag = RegisterFn->getArg(I + 1);
+    auto *Equal = llvm::CmpInst::Create(
+        llvm::Instruction::OtherOps::ICmp,
+        llvm::CmpInst::Predicate::ICMP_EQ, RegisteredTag, ArgumentTag,
+        "pp.tag.equal", Check);
+    Matches = llvm::BinaryOperator::CreateAnd(
+        Matches, Equal, "pp.tags.match", Check);
+  }
+  llvm::BranchInst::Create(Duplicate, Advance, Matches, Check);
+
+  llvm::Value *NextIndices[] = {
+      llvm::ConstantInt::get(Int32Ty, 0),
+      llvm::ConstantInt::get(Int32Ty, 0)};
+  auto *NextPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current, NextIndices, "pp.next.ptr", Advance);
+  auto *Next = new llvm::LoadInst(VoidPtrTy, NextPtr, "pp.next", Advance);
+  llvm::BranchInst::Create(Loop, Advance);
+  Current->addIncoming(Next, Advance);
+
+  auto *MallocFn = getModule().getFunction("malloc");
+  if (!MallocFn) {
+    auto *MallocTy =
+        llvm::FunctionType::get(VoidPtrTy, {Int64Ty}, /*isVarArg=*/false);
+    MallocFn = llvm::Function::Create(
+        MallocTy, llvm::GlobalValue::ExternalLinkage, "malloc", &getModule());
+  }
+  auto *NodeSize = llvm::ConstantInt::get(
+      Int64Ty, getDataLayout().getTypeAllocSize(NodeTy).getFixedValue());
+  llvm::Value *MallocArgs[] = {NodeSize};
+  auto *NewNode = llvm::CallInst::Create(
+      MallocFn->getFunctionType(), MallocFn, MallocArgs, "pp.new.node", Allocate);
+  auto *NoMemory = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp,
+      llvm::CmpInst::Predicate::ICMP_EQ, NewNode, Null, "pp.no.memory", Allocate);
+  llvm::BranchInst::Create(AllocFailure, Insert, NoMemory, Allocate);
+
+  llvm::Value *NextField[] = {
+      llvm::ConstantInt::get(Int32Ty, 0),
+      llvm::ConstantInt::get(Int32Ty, 0)};
+  auto *NewNextPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, NewNode, NextField, "pp.new.next.ptr", Insert);
+  new llvm::StoreInst(OldHead, NewNextPtr, Insert);
+
+  llvm::Value *HandlerField[] = {
+      llvm::ConstantInt::get(Int32Ty, 0),
+      llvm::ConstantInt::get(Int32Ty, 1)};
+  auto *NewHandlerPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, NewNode, HandlerField, "pp.new.handler.ptr", Insert);
+  new llvm::StoreInst(RegisterFn->getArg(0), NewHandlerPtr, Insert);
+
+  for (size_t I = 0; I < Gens.ParamsList.size(); ++I) {
+    llvm::Value *Indices[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, I + 2)};
+    auto *TagPtr = llvm::GetElementPtrInst::CreateInBounds(
+        NodeTy, NewNode, Indices, "pp.new.tag.ptr", Insert);
+    new llvm::StoreInst(RegisterFn->getArg(I + 1), TagPtr, Insert);
+  }
+  new llvm::StoreInst(NewNode, Head, Insert);
+  llvm::ReturnInst::Create(getLLVMContext(), Insert);
+
+  auto *PutsFn = getModule().getFunction("puts");
+  if (!PutsFn) {
+    auto *PutsTy =
+        llvm::FunctionType::get(Int32Ty, {VoidPtrTy}, /*isVarArg=*/false);
+    PutsFn = llvm::Function::Create(
+        PutsTy, llvm::GlobalValue::ExternalLinkage, "puts", &getModule());
+  }
+  auto *AbortFn = getModule().getFunction("abort");
+  if (!AbortFn) {
+    auto *AbortTy = llvm::FunctionType::get(VoidTy, /*isVarArg=*/false);
+    AbortFn = llvm::Function::Create(
+        AbortTy, llvm::GlobalValue::ExternalLinkage, "abort", &getModule());
+  }
+  auto EmitFatal = [&](llvm::BasicBlock *BB, StringRef Message) {
+    auto *Text = llvm::ConstantDataArray::getString(getLLVMContext(), Message,
+                                                    /*AddNull=*/true);
+    auto *TextGV = new llvm::GlobalVariable(
+        getModule(), Text->getType(), true,
+        llvm::GlobalValue::PrivateLinkage, Text, ".pp.registry.error");
+    TextGV->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    TextGV->setAlignment(llvm::MaybeAlign(1));
+    llvm::Constant *StringIndices[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, 0)};
+    auto *TextPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(
+        Text->getType(), TextGV, StringIndices);
+    llvm::Value *PutsArgs[] = {TextPtr};
+    llvm::CallInst::Create(PutsFn->getFunctionType(), PutsFn, PutsArgs, "", BB);
+    llvm::CallInst::Create(AbortFn->getFunctionType(), AbortFn, {}, "", BB);
+    new llvm::UnreachableInst(getLLVMContext(), BB);
+  };
+  EmitFatal(Duplicate,
+            ("PPC duplicate cross-DSO handler registration for " +
+             MMName.str()));
+  EmitFatal(AllocFailure, "PPC cross-DSO handler registry allocation failed");
+
+  return NodeTy;
+}
+
+void CodeGenModule::PPExtEmitHandlerRegistrationCtor(
+    llvm::Function *Handler, StringRef MMName,
+    const FunctionDecl::MMParams &Gens) {
+  std::string RegisterName = ManglePPRegisterHandler(MMName);
+  SmallVector<llvm::Type *, 8> RegisterArgs;
+  RegisterArgs.push_back(VoidPtrTy);
+  for (size_t I = 0; I < Gens.ParamsList.size(); ++I)
+    RegisterArgs.push_back(Int64Ty);
+  auto *RegisterTy =
+      llvm::FunctionType::get(VoidTy, RegisterArgs, /*isVarArg=*/false);
+
+  auto *RegisterFn = getModule().getFunction(RegisterName);
+  if (!RegisterFn) {
+    RegisterFn = llvm::Function::Create(
+        RegisterTy, llvm::GlobalValue::ExternalLinkage, RegisterName,
+        &getModule());
+  }
+  assert(RegisterFn->getFunctionType() == RegisterTy &&
+         "PPC cross-DSO registration declaration type mismatch");
+  RegisterFn->setVisibility(llvm::GlobalValue::DefaultVisibility);
+  RegisterFn->setDSOLocal(false);
+
+  std::string CtorName = ManglePPHandlerCtor(Handler->getName());
+  if (getModule().getFunction(CtorName))
+    return;
+  auto *Ctor = llvm::Function::Create(
+      llvm::FunctionType::get(VoidTy, /*isVarArg=*/false),
+      llvm::GlobalValue::InternalLinkage, CtorName, &getModule());
+  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", Ctor);
+  SmallVector<llvm::Value *, 8> Args;
+  Args.push_back(Handler);
+  for (const auto &genParam : Gens.ParamsList)
+    Args.push_back(PPExtGetTagValue(genParam.RD->getName()));
+  llvm::CallInst::Create(RegisterTy, RegisterFn, Args, "", BB);
+  llvm::ReturnInst::Create(getLLVMContext(), BB);
+  addUsedGlobal(Ctor);
+  addUsedGlobal(Handler);
+  AddGlobalCtor(Ctor, 65535);
 }
 
 clang::Type *CodeGenModule::PPExtGetTypeByName(StringRef TypeNameExtracted) {
