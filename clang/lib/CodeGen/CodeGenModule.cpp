@@ -7091,10 +7091,10 @@ llvm::GlobalVariable* CodeGenModule::PPExtGetOrCreateSpecMarker(StringRef Name) 
 // dense tag assigned by LLD. FNV-1a is deterministic across processes and
 // toolchains; a zero result is reserved for the unspecialized generalization.
 static uint64_t PPExtStableTagValue(StringRef Name) {
-  uint64_t Hash = UINT64_C(14695981039346656037);
+  uint64_t Hash = 14695981039346656037ULL;
   for (char C : Name) {
     Hash ^= static_cast<unsigned char>(C);
-    Hash *= UINT64_C(1099511628211);
+    Hash *= 1099511628211ULL;
   }
   return Hash ? Hash : 1;
 }
