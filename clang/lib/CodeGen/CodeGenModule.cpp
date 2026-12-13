@@ -6447,8 +6447,14 @@ void CodeGenModule::EmitGlobalFunctionDefinition(GlobalDecl GD,
 
   SetLLVMFunctionAttributesForDefinition(D, Fn);
 
-  if (const ConstructorAttr *CA = D->getAttr<ConstructorAttr>())
-    AddGlobalCtor(Fn, CA->getPriority());
+  if (const ConstructorAttr *CA = D->getAttr<ConstructorAttr>()) {
+    if (getLangOpts().IncrementalExtensions) {
+      Error(D->getLocation(),
+            "user-defined startup constructors are ill-formed in PPC");
+    } else {
+      AddGlobalCtor(Fn, CA->getPriority());
+    }
+  }
   if (const DestructorAttr *DA = D->getAttr<DestructorAttr>())
     AddGlobalDtor(Fn, DA->getPriority(), true);
   if (getLangOpts().OpenMP && D->hasAttr<OMPDeclareTargetDeclAttr>())
