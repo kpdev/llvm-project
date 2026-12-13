@@ -1897,6 +1897,9 @@ private:
   ExtractDefaultPPMMImplementation(llvm::Function *F,
                                    const clang::FunctionDecl *FD);
 
+  void PPExtInitTypeTagsForAggregate(llvm::Type *AggregateTy,
+                                      llvm::Value *PtrToObj,
+                                      llvm::InsertPosition IPoint);
   void PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
                                     llvm::Value *PtrToObjForGEP,
                                     llvm::InsertPosition IPoint);
