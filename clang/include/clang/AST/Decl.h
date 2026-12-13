@@ -1940,6 +1940,7 @@ public:
 
 private:
   friend class ASTDeclReader;
+  friend class ASTDeclWriter;
 
   enum { ParameterIndexSentinel = (1 << NumParameterIndexBits) - 1 };
   SourceLocation ExplicitObjectParameterIntroducerLoc;
