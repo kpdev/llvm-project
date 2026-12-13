@@ -7601,25 +7601,118 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
 
   auto FName = F->getName();
   auto FnTy = F->getFunctionType();
-  // Handler from the table built by the linker
-  auto *table = getModule().getOrInsertGlobal(
-      ManglePPStartTable(DemanglePPMM(FName).first), VoidPtrTy);
-  llvm::Value *cellIdxs[] = {PPExtGetTableIndex(BB, F, Gens)};
-  auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
-                                                       cellIdxs, "", BB);
-  auto LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
 
   SmallVector<llvm::Value *> VecArgs;
-  for (auto &arg : F->args()) {
+  for (auto &arg : F->args())
     VecArgs.push_back(&arg);
-  }
   ArrayRef<llvm::Value *> Args(VecArgs);
-  auto *CI = llvm::CallInst::Create(FnTy, LoadElem, Args, "", BB);
-  CI->setAttributes(PAL);
-  if (FnTy->getReturnType()->isVoidTy()) {
-    llvm::ReturnInst::Create(getLLVMContext(), BB);
+
+  if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+    // The owner DSO keeps the only live registry for this method. Contributors
+    // call its exported registration function from compiler-generated ctors.
+    auto [BaseName, Arity] = DemanglePPMM(FName);
+    std::string MethodId = ManglePPMM(BaseName, Arity);
+    auto *NodeTy = PPExtEmitHandlerRegistry(MethodId, Gens);
+    auto *Head = getModule().getGlobalVariable(
+        ManglePPRegistryHead(MethodId));
+    assert(Head && "PPC handler registry head was not emitted");
+
+    auto *Null = llvm::ConstantPointerNull::get(
+        llvm::cast<llvm::PointerType>(VoidPtrTy));
+    auto *Loop = llvm::BasicBlock::Create(getLLVMContext(), "pp.lookup", F);
+    auto *Check = llvm::BasicBlock::Create(getLLVMContext(), "pp.check", F);
+    auto *Advance =
+        llvm::BasicBlock::Create(getLLVMContext(), "pp.advance", F);
+    auto *Dispatch =
+        llvm::BasicBlock::Create(getLLVMContext(), "pp.dispatch", F);
+    auto *Fallback =
+        llvm::BasicBlock::Create(getLLVMContext(), "pp.fallback", F);
+
+    auto *HeadValue = new llvm::LoadInst(VoidPtrTy, Head, "pp.head", BB);
+    llvm::BranchInst::Create(Loop, BB);
+
+    auto *Current = llvm::PHINode::Create(VoidPtrTy, 2, "pp.current", Loop);
+    Current->addIncoming(HeadValue, BB);
+    auto *AtEnd = llvm::CmpInst::Create(
+        llvm::Instruction::OtherOps::ICmp,
+        llvm::CmpInst::Predicate::ICMP_EQ, Current, Null, "pp.at.end", Loop);
+    llvm::BranchInst::Create(Fallback, Check, AtEnd, Loop);
+
+    llvm::Value *Matches = llvm::ConstantInt::getTrue(getLLVMContext());
+    for (size_t I = 0; I < Gens.ParamsList.size(); ++I) {
+      llvm::Value *NodeIndices[] = {
+          llvm::ConstantInt::get(Int32Ty, 0),
+          llvm::ConstantInt::get(Int32Ty, I + 2)};
+      auto *NodeTagPtr = llvm::GetElementPtrInst::CreateInBounds(
+          NodeTy, Current, NodeIndices, "pp.node.tag", Check);
+      auto *NodeTag = new llvm::LoadInst(
+          Int64Ty, NodeTagPtr, "pp.node.tag.value", Check);
+
+      const auto &genParam = Gens.ParamsList[I];
+      auto *genRecTy = getTypes().ConvertTypeForMem(
+          genParam.RD->getTypeForDecl()->getCanonicalTypeInternal());
+      llvm::Value *ObjectIndices[] = {
+          llvm::ConstantInt::get(Int32Ty, 0),
+          llvm::ConstantInt::get(Int32Ty, genParam.IdxOfTypeTag)};
+      auto *ObjectTagPtr = llvm::GetElementPtrInst::CreateInBounds(
+          genRecTy, F->getArg(genParam.ParamIdx), ObjectIndices,
+          "pp.object.tag", Check);
+      auto *ObjectTag = new llvm::LoadInst(
+          Int64Ty, ObjectTagPtr, "pp.object.tag.value", Check);
+      auto *Equal = llvm::CmpInst::Create(
+          llvm::Instruction::OtherOps::ICmp,
+          llvm::CmpInst::Predicate::ICMP_EQ, NodeTag, ObjectTag,
+          "pp.tag.equal", Check);
+      Matches =
+          llvm::BinaryOperator::CreateAnd(Matches, Equal, "pp.tags.match", Check);
+    }
+    llvm::BranchInst::Create(Dispatch, Advance, Matches, Check);
+
+    llvm::Value *NextIndices[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, 0)};
+    auto *NextPtr = llvm::GetElementPtrInst::CreateInBounds(
+        NodeTy, Current, NextIndices, "pp.next.ptr", Advance);
+    auto *Next = new llvm::LoadInst(VoidPtrTy, NextPtr, "pp.next", Advance);
+    llvm::BranchInst::Create(Loop, Advance);
+    Current->addIncoming(Next, Advance);
+
+    llvm::Value *HandlerIndices[] = {
+        llvm::ConstantInt::get(Int32Ty, 0),
+        llvm::ConstantInt::get(Int32Ty, 1)};
+    auto *HandlerPtr = llvm::GetElementPtrInst::CreateInBounds(
+        NodeTy, Current, HandlerIndices, "pp.handler.ptr", Dispatch);
+    auto *Handler = new llvm::LoadInst(
+        VoidPtrTy, HandlerPtr, "pp.handler", Dispatch);
+    auto *HandlerCall =
+        llvm::CallInst::Create(FnTy, Handler, Args, "", Dispatch);
+    HandlerCall->setAttributes(PAL);
+    if (FnTy->getReturnType()->isVoidTy())
+      llvm::ReturnInst::Create(getLLVMContext(), Dispatch);
+    else
+      llvm::ReturnInst::Create(getLLVMContext(), HandlerCall, Dispatch);
+
+    auto *DefaultCall =
+        llvm::CallInst::Create(FnTy, NewFn, Args, "", Fallback);
+    DefaultCall->setAttributes(PAL);
+    if (FnTy->getReturnType()->isVoidTy())
+      llvm::ReturnInst::Create(getLLVMContext(), Fallback);
+    else
+      llvm::ReturnInst::Create(getLLVMContext(), DefaultCall, Fallback);
   } else {
-    llvm::ReturnInst::Create(getLLVMContext(), CI, BB);
+    // Preserve the link-local dense-table ABI for non-PIC executables.
+    auto *table = getModule().getOrInsertGlobal(
+        ManglePPStartTable(DemanglePPMM(FName).first), VoidPtrTy);
+    llvm::Value *cellIdxs[] = {PPExtGetTableIndex(BB, F, Gens)};
+    auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
+                                                         cellIdxs, "", BB);
+    auto *LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
+    auto *CI = llvm::CallInst::Create(FnTy, LoadElem, Args, "", BB);
+    CI->setAttributes(PAL);
+    if (FnTy->getReturnType()->isVoidTy())
+      llvm::ReturnInst::Create(getLLVMContext(), BB);
+    else
+      llvm::ReturnInst::Create(getLLVMContext(), CI, BB);
   }
 
   bool IsDefaultEq0 = false;
