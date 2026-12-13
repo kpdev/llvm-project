@@ -7096,6 +7096,9 @@ static uint64_t PPExtStableTagValue(StringRef Name) {
     Hash ^= static_cast<unsigned char>(C);
     Hash *= 1099511628211ULL;
   }
+  // spec_index_cmp uses -1 as its non-equal sentinel. Keep every stable
+  // identity in the positive signed-64-bit range.
+  Hash &= 0x7fffffffffffffffULL;
   return Hash ? Hash : 1;
 }
 
