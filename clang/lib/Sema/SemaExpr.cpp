@@ -2783,7 +2783,7 @@ Sema::ActOnIdExpression(Scope *S, CXXScopeSpec &SS,
     } else if (SpecKind == PPSpecFuncKind::GetSpecSize) {
       ResTy = Context.IntTy;
     } else if (SpecKind == PPSpecFuncKind::SpecIndexCmp) {
-      ResTy = Context.IntTy;
+      ResTy = Context.LongTy;
       tmpvec.push_back(Context.VoidPtrTy);
       tmpvec.push_back(Context.VoidPtrTy);
     }
