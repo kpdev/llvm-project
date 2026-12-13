@@ -14,11 +14,11 @@ struct FigureArrayHolder {
 struct FigureArrayHolder global_holder;
 
 void VisitFigure<struct Figure *f>() {
-  printf("default\\n");
+  printf("default\n");
 }
 
 void VisitFigure<struct Figure.Circle *f>() {
-  printf("circle\\n");
+  printf("circle\n");
 }
 
 int main(void) {
