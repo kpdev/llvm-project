@@ -6564,7 +6564,8 @@ void CodeGenModule::PPExtEmitDescRecordForSpecialization(
 }
 
 llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
-    StringRef MMName, const FunctionDecl::MMParams &Gens) {
+    llvm::Function *OwnerMethod, StringRef MMName,
+    const FunctionDecl::MMParams &Gens) {
   // Each default-method owner provides the registry implementation. The
   // registration symbol is exported; its state is private to this DSO.
   std::string NodeTypeName = ManglePPRegistryNode(MMName);
@@ -6612,7 +6613,13 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
   assert(RegisterFn->getFunctionType() == RegisterTy &&
          "PPC registration function type mismatch");
   RegisterFn->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-  RegisterFn->setVisibility(llvm::GlobalValue::DefaultVisibility);
+  // A hidden or internal default method must not accidentally become an
+  // extensible cross-DSO API. Keep the registry symbol within the same
+  // visibility boundary as its owner.
+  RegisterFn->setVisibility(
+      OwnerMethod->hasLocalLinkage()
+          ? llvm::GlobalValue::HiddenVisibility
+          : OwnerMethod->getVisibility());
   RegisterFn->setDSOLocal(false);
   RegisterFn->setComdat(getModule().getOrInsertComdat(RegisterName));
   addUsedGlobal(RegisterFn);
@@ -7618,7 +7625,7 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
     // call its exported registration function from compiler-generated ctors.
     auto [BaseName, Arity] = DemanglePPMM(FName);
     std::string MethodId = ManglePPMM(BaseName, Arity);
-    auto *NodeTy = PPExtEmitHandlerRegistry(MethodId, Gens);
+    auto *NodeTy = PPExtEmitHandlerRegistry(F, MethodId, Gens);
     auto *Head = getModule().getGlobalVariable(
         ManglePPRegistryHead(MethodId));
     assert(Head && "PPC handler registry head was not emitted");
