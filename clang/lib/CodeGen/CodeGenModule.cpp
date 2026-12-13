@@ -7523,7 +7523,7 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
     }
 
     // The generalization itself ("void") has tag 0
-    auto ASTIntTy = getContext().IntTy;
+    auto ASTIntTy = getContext().LongTy;
     auto IntTy = getTypes().ConvertTypeForMem(ASTIntTy);
     llvm::Constant *tag = llvm::Constant::getNullValue(IntTy);
     if (IsPPStructSpecialization(tagStructName) &&
