@@ -33,6 +33,7 @@
 #include "clang/Basic/Builtins.h"
 #include "clang/Basic/CodeGenOptions.h"
 #include "clang/Basic/Module.h"
+#include "clang/Basic/PPIdentifier.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -42,6 +43,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/MatrixBuilder.h"
+#include "llvm/IR/PPMetadata.h"
 #include "llvm/Support/ConvertUTF.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/MathExtras.h"
@@ -6494,6 +6496,39 @@ RValue CodeGenFunction::EmitCall(QualType CalleeType,
       DI->EmitFuncDeclForCallSite(LocalCallOrInvoke,
                                   DI->getFunctionType(CalleeDecl, ResTy, Args),
                                   CalleeDecl);
+    }
+  }
+
+  // Preserve the source-type candidate for the LLVM PP dispatch pass. This is
+  // only a hint: init_spec can change the object's runtime tag. The pass runs
+  // after definitions, including handlers below this call, have been emitted.
+  if (LocalCallOrInvoke && CGM.getCodeGenOpts().OptimizationLevel > 0) {
+    const auto *FD = E->getDirectCallee();
+    if (FD && FD->getIdentifier() && IsPPMMIdentifier(FD->getName()) &&
+        !FD->getRecordDeclsGenArgsForPPMM().IsSpecialization) {
+      unsigned Arity = DemanglePPMM(FD->getName()).second;
+      SmallVector<PPSpecArg, 4> Specs;
+      bool HasConcreteArgument = false;
+      for (unsigned I = 0; I != Arity; ++I) {
+        QualType Type = E->getArg(I)->IgnoreParenImpCasts()->getType();
+        const auto *RD = Type->isPointerType()
+                             ? Type->getPointeeType()->getAsRecordDecl()
+                             : nullptr;
+        bool Concrete = RD && IsPPStructSpecialization(RD->getName());
+        HasConcreteArgument |= Concrete;
+        Specs.push_back({Concrete ? RD->getName() : StringRef(), false});
+      }
+      if (HasConcreteArgument) {
+        bool AllConcrete = llvm::all_of(Specs, [](const PPSpecArg &Spec) {
+          return !Spec.TypeName.empty();
+        });
+        auto Name = AllConcrete ? ManglePPMMSpecialization(FD->getName(), Specs)
+                                : std::string();
+        LocalCallOrInvoke->setMetadata(
+            llvm::PPCallCandidateMD,
+            llvm::MDNode::get(getLLVMContext(),
+                              llvm::MDString::get(getLLVMContext(), Name)));
+      }
     }
   }
   if (CallOrInvoke)

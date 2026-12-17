@@ -2,11 +2,13 @@
 #include "Config.h"
 #include "InputFiles.h"
 #include "InputSection.h"
+#include "OutputSections.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
 #include "SyntheticSections.h"
 #include "Symbols.h"
 #include "Target.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Casting.h"
 
@@ -65,7 +67,8 @@ PPTableSection::PPTableSection(Ctx &ctx, StringRef fnName, PPDesc desc,
                        (ctx.arg.isPic && ctx.arg.emachine == EM_X86_64)
                            ? SHT_NOBITS
                            : SHT_PROGBITS,
-                       SHF_ALLOC | SHF_WRITE, ctx.arg.wordsize),
+                       ctx.arg.isPic ? SHF_ALLOC | SHF_WRITE : SHF_ALLOC,
+                       ctx.arg.wordsize),
       desc(std::move(desc)), records(std::move(records)) {}
 
 size_t PPTableSection::getSize() const {
@@ -172,6 +175,20 @@ void PPTableSection::writeTo(uint8_t *buf) {
   // SHT_NOBITS PIC tables are populated by the dynamic loader.
   if (ctx.arg.isPic)
     return;
+
+  // Clang can resolve a registered entry without loading this table. Its
+  // reserved start symbol must address this read-only synthetic section.
+  if (getParent()->flags & SHF_WRITE) {
+    Err(ctx) << name << ": PP table must be read-only";
+    return;
+  }
+  if (Symbol *start = ctx.symtab->find(("__start_" + name).str())) {
+    if (!isa<Defined>(start) || start->getVA(ctx) != getVA(0)) {
+      Err(ctx) << name << ": invalid PP table start symbol "
+               << start->getName();
+      return;
+    }
+  }
 
   auto startVAs = resolveStartVAs();
   if (!startVAs)
@@ -291,11 +308,20 @@ static void printHandlerSrc(ELFSyncStream &s, const PPSymRef &handler) {
 void PPTableSection::verifyTagValues(ArrayRef<uint64_t> startVAs) const {
   for (size_t axis = 0; axis < desc.specsNames.size(); ++axis) {
     for (const PPSpecNames &specs : desc.specsNames[axis]) {
+      for (size_t i = 0; i < specs.names.size(); ++i)
+        if (specs.names[i] == "void" &&
+            specs.section->getVA(i * specRecordSize(ctx)) != startVAs[axis])
+          Err(ctx) << name << ": void specialization must have tag zero";
       forEachMarker(specs.section, [&](StringRef suffix, Defined &marker) {
         auto *tagSym = dyn_cast_or_null<Defined>(
             ctx.symtab->find((tagValuePrefix + suffix).str()));
         if (!tagSym)
           return;
+        if (tagSym->section) {
+          Err(ctx) << name << ": " << tagSym->getName()
+                   << " must be an absolute PP tag";
+          return;
+        }
         uint64_t markerVA = marker.getVA(ctx);
         if (markerVA < startVAs[axis]) {
           Err(ctx) << name << ": marker " << marker.getName()
@@ -322,13 +348,27 @@ void PPTableSection::verifyTagValues(ArrayRef<uint64_t> startVAs) const {
 
 std::optional<std::vector<uint64_t>> PPTableSection::resolveStartVAs() const {
   std::vector<uint64_t> specsStartVAs;
-  for (StringRef startName : desc.specsStartNames) {
+  for (auto [axis, startName] : llvm::enumerate(desc.specsStartNames)) {
     Symbol *startSym = ctx.symtab->find(startName);
     if (!startSym) {
       Err(ctx) << name << ": symbol " << startName << " not found";
       return std::nullopt;
     }
-    specsStartVAs.push_back(startSym->getVA(ctx));
+    uint64_t startVA = startSym->getVA(ctx);
+    StringRef suffix = startName;
+    if (suffix.consume_front("__start_")) {
+      // The dispatcher uses the section span as the row stride. The stop
+      // symbol may be absent when all uses of the lookup were optimized out.
+      if (Symbol *stopSym = ctx.symtab->find(("__stop_" + suffix).str())) {
+        uint64_t bytes = desc.specsSizes[axis] * specRecordSize(ctx);
+        if (!isa<Defined>(stopSym) || stopSym->getVA(ctx) - startVA != bytes) {
+          Err(ctx) << name << ": invalid PP specialization section span for "
+                   << startName;
+          return std::nullopt;
+        }
+      }
+    }
+    specsStartVAs.push_back(startVA);
   }
   return specsStartVAs;
 }

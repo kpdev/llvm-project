@@ -49,6 +49,7 @@
 #include "clang/CodeGen/ConstantInitBuilder.h"
 #include "clang/Frontend/FrontendDiagnostic.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -61,6 +62,7 @@
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
+#include "llvm/IR/PPMetadata.h"
 #include "llvm/IR/ProfileSummary.h"
 #include "llvm/ProfileData/InstrProfReader.h"
 #include "llvm/ProfileData/SampleProf.h"
@@ -6602,8 +6604,16 @@ void CodeGenModule::PPExtInitStackAllocatedVars(llvm::Function *F) {
     if (PPExtGetStructType(RecordTy) == PPStructType::Default)
       continue;
 
-    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst,
-                                  ++Inst.getIterator());
+    // Stores before lifetime.start are dead: optimizers may remove them.
+    auto InsertPt = std::next(Inst.getIterator());
+    for (auto *User : AInst->users()) {
+      auto *II = dyn_cast<llvm::IntrinsicInst>(User);
+      if (II && II->getIntrinsicID() == llvm::Intrinsic::lifetime_start) {
+        InsertPt = std::next(II->getIterator());
+        break;
+      }
+    }
+    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst, InsertPt);
   }
 }
 
@@ -6852,9 +6862,14 @@ CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
     llvm::Value *tagIdxs[] = {
         llvm::ConstantInt::get(Int32Ty, 0),
         llvm::ConstantInt::get(Int32Ty, genParam.IdxOfTypeTag)};
+    // A memory-returned aggregate precedes the source parameters in the ABI.
+    unsigned argOffset = F->hasParamAttribute(0, llvm::Attribute::StructRet);
     auto *tagPtr = llvm::GetElementPtrInst::CreateInBounds(
-        genRecTy, F->getArg(genParam.ParamIdx), tagIdxs, "", BB);
+        genRecTy, F->getArg(genParam.ParamIdx + argOffset), tagIdxs, "", BB);
     auto *tag = new llvm::LoadInst(IntTy, tagPtr, "", BB);
+    if (getCodeGenOpts().OptimizationLevel > 0)
+      tag->setMetadata(llvm::PPDispatchTagMD,
+                       llvm::MDNode::get(getLLVMContext(), {}));
     auto *tag64 = new llvm::ZExtInst(tag, Int64Ty, "", BB);
 
     auto *scaled = llvm::BinaryOperator::CreateMul(index, count, "", BB);
@@ -7295,22 +7310,9 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
   auto Gens = FD->getRecordDeclsGenArgsForPPMM();
   assert(!Gens.ParamsList.empty());
 
-  llvm::AttributeList PAL;
-  {
-    // Add attributes to parameters
-    llvm::AttrBuilder Attrs(getLLVMContext());
-    Attrs.addAttribute(llvm::Attribute::NoUndef);
-    Attrs.addStackAlignmentAttr(llvm::MaybeAlign(0));
-    SmallVector<llvm::AttributeSet, 4> ArgAttrs(1);
-    ArgAttrs[0] = ArgAttrs[0].addAttributes(
-        getLLVMContext(), llvm::AttributeSet::get(getLLVMContext(), Attrs));
-    llvm::AttrBuilder FuncAttrs(getLLVMContext());
-    llvm::AttrBuilder RetAttrs(getLLVMContext());
-    PAL = llvm::AttributeList::get(getLLVMContext(),
-                                   F->getAttributes().getFnAttrs(),
-                                   F->getAttributes().getRetAttrs(), ArgAttrs);
-    F->setAttributes(PAL);
-  }
+  // Preserve ABI attributes (notably sret, byval and extension attributes)
+  // on the dispatcher and on the forwarded call.
+  llvm::AttributeList PAL = F->getAttributes();
 
   auto FName = F->getName();
   auto FnTy = F->getFunctionType();
@@ -7321,6 +7323,27 @@ CodeGenModule::ExtractDefaultPPMMImplementation(llvm::Function *F,
   auto *cell = llvm::GetElementPtrInst::CreateInBounds(VoidPtrTy, table,
                                                        cellIdxs, "", BB);
   auto LoadElem = new llvm::LoadInst(VoidPtrTy, cell, "", BB);
+  // PIC tables use dynamic relocations and can preserve ELF interposition.
+  // The direct-dispatch proof below is restricted to the static relocation
+  // model and relies on LLD's immutable, locally resolved table contract.
+  if (getCodeGenOpts().OptimizationLevel > 0 &&
+      getTriple().isOSBinFormatELF() &&
+      getCodeGenOpts().RelocationModel == llvm::Reloc::Static) {
+    // The static PP ELF ABI reserves this symbol for LLD's immutable table.
+    // The implementation records name the exact entries independently of the
+    // numeric tags assigned at link time.
+    auto *Table = cast<llvm::GlobalVariable>(table);
+    Table->setConstant(true);
+    Table->setVisibility(llvm::GlobalValue::HiddenVisibility);
+    Table->setDSOLocal(true);
+    llvm::Metadata *Fields[] = {
+        llvm::MDString::get(getLLVMContext(),
+                            ManglePPImplSection(DemanglePPMM(FName).first)),
+        llvm::ConstantAsMetadata::get(
+            llvm::ConstantInt::get(Int32Ty, Gens.ParamsList.size()))};
+    LoadElem->setMetadata(llvm::PPDispatchTableMD,
+                          llvm::MDNode::get(getLLVMContext(), Fields));
+  }
 
   SmallVector<llvm::Value *> VecArgs;
   for (auto &arg : F->args()) {

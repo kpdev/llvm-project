@@ -6,105 +6,54 @@ import sys
 from pathlib import Path
 
 
-def run_test(command, test_num, total_tests):
-    """Run a single test and return success status."""
-    print(f"\n===========")
-    test_id = f"[TEST][{test_num}/{total_tests}]"
-    print(f"*** {test_id} ***")
-    print(f"Run command: {' '.join(command)}")
-
-    try:
-        result = subprocess.run(command, capture_output=True, text=True)
-
-        if result.returncode == 0:
-            print(f"*** {test_id} OK ***")
-            return True
-        else:
-            print(f"*** {test_id} ERROR ***")
-            print(f"Exit code: {result.returncode}")
-            if result.stdout:
-                print(f"STDOUT:\n{result.stdout}")
-            if result.stderr:
-                print(f"STDERR:\n{result.stderr}")
-            return False
-
-    except Exception as e:
-        print(f"*** {test_id} EXCEPTION ***")
-        print(f"Exception: {e}")
-        return False
+CLANG_TESTS = (
+    "pp-base.c",
+    "pp-init.c",
+    "pp-array-tags.c",
+    "pp-linked.c",
+    "pp-cross-dso-baseline.c",
+    "pp-tagged-generalization.c",
+    "pp-tagged-create_spec.c",
+    "pp-mm.c",
+    "pp-mm-tag.c",
+    "pp-spec-ptr.c",
+    "pp-spec-base-types.c",
+    "pp-mm-3d.c",
+    "pp-mm-5d.c",
+    "pp-compilation.c",
+    "pp-shared-main.c",
+    "pp-ext-gvinit-linkage.c",
+    "pp-mm-default-eq0.c",
+    "pp-mm-default-eq0-perimeter.c",
+    "pp-typedef.c",
+    "pp-pp26.c",
+    "pp-guarded-dispatch.c",
+    "pp-forward-tags.c",
+    "pp-direct-dispatch.c",
+)
 
 
 def main():
-    # Get build directory from environment variable, default to ./build
-    build_dir = os.environ.get('BUILD_DIR', 'build')
-    bin_dir = os.path.join(build_dir, 'bin')
+    codegen_dir = Path(__file__).resolve().parent
+    source_dir = codegen_dir.parents[2]
+    build_dir = Path(os.environ.get("BUILD_DIR", source_dir / "build")).resolve()
+    bin_dir = build_dir / "bin"
+    lit = bin_dir / "llvm-lit"
+    for tool in (lit, bin_dir / "clang", bin_dir / "ld.lld", bin_dir / "opt"):
+        if not tool.is_file():
+            sys.exit(f"PPC test tool not found: {tool}\nBuild it with ./ppc-build.sh first.")
 
-    # Check if clang exists
-    clang_path = Path.cwd() / bin_dir / 'clang'
-    if not clang_path.is_file():
-        print(f"[ERROR] Clang not found: {clang_path}")
-        print("Set BUILD_DIR environment variable if build is in a different location.")
-        return 1
-
-    # Verify llvm-lit exists
-    lit_path = Path(bin_dir) / 'llvm-lit'
-    if not lit_path.is_file():
-        print(f"[ERROR] llvm-lit not found: {lit_path}")
-        return 1
-
-    # List of test files to run
-    test_dir = "clang/test/CodeGen"
-    test_files = [
-        "pp-base.c",
-        "pp-init.c",
-        "pp-array-tags.c",
-        "pp-linked.c",
-        "pp-cross-dso-baseline.c",
-        "pp-tagged-generalization.c",
-        "pp-tagged-create_spec.c",
-        "pp-mm.c",
-        "pp-mm-tag.c",
-        "pp-spec-ptr.c",
-        "pp-spec-base-types.c",
-        "pp-mm-3d.c",
-        "pp-mm-5d.c",
-        "pp-compilation.c",
-        "pp-shared-main.c",
-        "pp-ext-gvinit-linkage.c",
-        "pp-mm-default-eq0.c",
-        "pp-mm-default-eq0-perimeter.c",
-        "pp-typedef.c",
-        "pp-pp26.c"
+    env = os.environ.copy()
+    env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", os.defpath)
+    tests = [codegen_dir / name for name in CLANG_TESTS]
+    tests += [
+        source_dir / "llvm/test/Transforms/PPDispatch",
+        source_dir / "lld/test/ELF/pp-dispatch-table.s",
     ]
-
-    # Convert to full commands
-    commands = []
-    for test_file in test_files:
-        full_path = f"{test_dir}/{test_file}"
-        command = [str(lit_path), full_path, "-v"]
-        commands.append(command)
-
-    # Run all tests
-    total_tests = len(commands)
-    failed_tests = 0
-
-    print(f"Starting test suite with {total_tests} tests")
-    print(f"Using build directory: {build_dir}")
-
-    for i, cmd in enumerate(commands, 1):
-        if not run_test(cmd, i, total_tests):
-            failed_tests += 1
-
-            # Check for --fail-fast argument
-            if '--fail-fast' in sys.argv:
-                print("Fail-fast mode enabled, stopping on first failure")
-                break
-
-    # Print summary
-    print(f"\n===========")
-    print(f"Test suite complete: {total_tests} tests run, {failed_tests} failed")
-
-    return 1 if failed_tests > 0 else 0
+    return subprocess.call(
+        [sys.executable, lit, "-sv", *sys.argv[1:], *tests],
+        env=env,
+    )
 
 
 if __name__ == "__main__":
