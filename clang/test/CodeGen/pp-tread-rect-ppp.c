@@ -1,5 +1,5 @@
 // clang -pthread thread-rect-ppp.c
-// RUN: %clang -no-pie -fuse-ld=lld -pthread %s -o %t.out
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld -pthread %s -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
 
 #include <stdlib.h>

@@ -1,5 +1,5 @@
-// RUN: %clang -S -emit-llvm %s 2>&1 -o - | FileCheck %s -check-prefix=CHECK-IR
-// RUN: %clang -no-pie -fuse-ld=lld %s -o %t.out && %t.out | FileCheck %s -check-prefix=CHECK-RT
+// RUN: %clang -fno-pic -S -emit-llvm %s 2>&1 -o - | FileCheck %s -check-prefix=CHECK-IR
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld %s -o %t.out && %t.out | FileCheck %s -check-prefix=CHECK-RT
 
 #include <stdio.h>
 
@@ -73,7 +73,7 @@ void foo()
 {
 // CHECK-IR: %pp_head = getelementptr inbounds %struct.__pp_struct_Figure__t0, ptr %ttt, i32 0, i32 0
 // CHECK-IR: %pp_spec_type = getelementptr inbounds %struct.Figure, ptr %pp_head, i32 0, i32 1
-// CHECK-IR: store i32 ptrtoint (ptr @__pp_tagval___pp_struct_Figure__t0 to i32), ptr %pp_spec_type, align 4
+// CHECK-IR: store i64 ptrtoint (ptr @__pp_tagval___pp_struct_Figure__t0 to i64), ptr %pp_spec_type, align 8
     struct Figure.t0 ttt;
 }
 

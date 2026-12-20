@@ -4891,7 +4891,8 @@ static std::string GetVariantName(Parser &P, std::string CurTokName,
 void Parser::FieldGenerator(StringRef FieldName, DeclSpec::TST FieldType,
                             Decl *TagDecl, RecordDecl *RD,
                             SmallVector<Decl *, 32> &FieldDecls,
-                            const ParsedAttributes &Attrs, bool IsPointer) {
+                            const ParsedAttributes &Attrs, bool IsPointer,
+                            TypeSpecifierWidth Width) {
   // PP-EXT TODO: Combine with other Parser::FieldGenerator method
   // assert(false &&
   //   "Check where is it used, and why we have two FieldGenerator");
@@ -4904,6 +4905,10 @@ void Parser::FieldGenerator(StringRef FieldName, DeclSpec::TST FieldType,
     bool isInvalid =
         DS.SetTypeSpecType(FieldType, Loc, PrevSpec, DiagID, Policy);
     assert(!isInvalid);
+    if (Width != TypeSpecifierWidth::Unspecified) {
+      isInvalid = DS.SetTypeSpecWidth(Width, Loc, PrevSpec, DiagID, Policy);
+      assert(!isInvalid);
+    }
   } else {
     bool isInvalid = DS.SetTypeSpecType(FieldType, Loc, Loc, PrevSpec, DiagID,
                                         RD, false, Policy);
@@ -5025,8 +5030,11 @@ Parser::TryParsePPExt(Decl *TagDecl, SmallVector<Decl *, 32> &FieldDecls) {
   ConsumeAnyToken();
 
   ParsedAttributes FieldAttrs(AttrFactory);
-  FieldGenerator(kPPSpecTypeFieldName, DeclSpec::TST_int, TagDecl, nullptr,
-                 FieldDecls, FieldAttrs, false);
+  // Cross-DSO specialization identities are stable 64-bit values, not
+  // per-link dense integers. The first implementation targets x86-64 ELF LP64.
+  FieldGenerator(kPPSpecTypeFieldName, DeclSpec::TST_int, TagDecl,
+                 nullptr, FieldDecls, FieldAttrs, false,
+                 TypeSpecifierWidth::Long);
 
   return Result;
 }
