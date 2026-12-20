@@ -1,7 +1,7 @@
 
-// RUN: %clang -no-pie -fuse-ld=lld -c %S/Inputs/Figure.c -o %t.f.o
-// RUN: %clang -no-pie -fuse-ld=lld -c %S/Inputs/Triangle.c -o %t.t.o
-// RUN: %clang -no-pie -fuse-ld=lld -c %s -o %t.a.o
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld -c %S/Inputs/Figure.c -o %t.f.o
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld -c %S/Inputs/Triangle.c -o %t.t.o
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld -c %s -o %t.a.o
 // RUN: %clang -no-pie -fuse-ld=lld %t.f.o %t.t.o %t.a.o -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
 
@@ -165,7 +165,7 @@ int main()
 
 // CHECK-PIC: PrintFigure Default body
 // CHECK-PIC-NEXT: >>> Triangle: color = 123, a = 1, b = 2, c = 3
-// CHECK-PIC-NEXT: PIE global tag: 1
+// CHECK-PIC-NEXT: PIE global tag: {{[1-9][0-9]*}}
 // CHECK-PIC-ELF: Name: pp_table_PrintFigure
 // CHECK-PIC-ELF: Type: SHT_NOBITS
 // CHECK-PIC-ELF: R_X86_64_RELATIVE

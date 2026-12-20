@@ -1,4 +1,4 @@
-// RUN: %clang -no-pie -fuse-ld=lld %S/Inputs/pp-shared-lib.c %s -o %t.out
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld %S/Inputs/pp-shared-lib.c %s -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
 
 #include <stdio.h>

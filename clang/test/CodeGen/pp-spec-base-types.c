@@ -1,4 +1,4 @@
-// RUN: %clang -no-pie -fuse-ld=lld -c %s -o %t.o
+// RUN: %clang -fno-pic -no-pie -fuse-ld=lld -c %s -o %t.o
 // RUN: %clang -no-pie -fuse-ld=lld %t.o -o %t.out
 // RUN: %t.out | FileCheck %s -check-prefix=CHECK-RT
 

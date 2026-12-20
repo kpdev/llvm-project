@@ -88,6 +88,25 @@ static llvm::cl::opt<bool> LimitedCoverage(
 
 static const char AnnotationSection[] = "llvm.metadata";
 
+// A translation unit uses the PPC extension if it declares any generalization
+// type carrying an injected specialization tag field. PPC startup
+// constructors are only ill-formed in such translation units (and always when
+// upstream incremental-extension mode is active).
+static bool translationUnitUsesPPCExtension(ASTContext &Context) {
+  for (const Type *Ty : Context.getTypes()) {
+    if (!Ty->isRecordType())
+      continue;
+    const RecordDecl *RD = Ty->getAsRecordDecl();
+    if (!RD)
+      continue;
+    for (const FieldDecl *Field : RD->fields()) {
+      if (Field->getName() == kPPSpecTypeFieldName)
+        return true;
+    }
+  }
+  return false;
+}
+
 static CGCXXABI *createCXXABI(CodeGenModule &CGM) {
   switch (CGM.getContext().getCXXABIKind()) {
   case TargetCXXABI::AppleARM64:
@@ -6448,7 +6467,8 @@ void CodeGenModule::EmitGlobalFunctionDefinition(GlobalDecl GD,
   SetLLVMFunctionAttributesForDefinition(D, Fn);
 
   if (const ConstructorAttr *CA = D->getAttr<ConstructorAttr>()) {
-    if (getLangOpts().IncrementalExtensions) {
+    if (getLangOpts().IncrementalExtensions ||
+        translationUnitUsesPPCExtension(Context)) {
       Error(D->getLocation(),
             "user-defined startup constructors are ill-formed in PPC");
     } else {
@@ -6615,12 +6635,15 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
   RegisterFn->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
   // A hidden or internal default method must not accidentally become an
   // extensible cross-DSO API. Keep the registry symbol within the same
-  // visibility boundary as its owner.
-  RegisterFn->setVisibility(
-      OwnerMethod->hasLocalLinkage()
-          ? llvm::GlobalValue::HiddenVisibility
-          : OwnerMethod->getVisibility());
-  RegisterFn->setDSOLocal(false);
+  // visibility boundary as its owner. Non-default visibility requires the
+  // symbol to be dso_local as well.
+  bool ExportedRegistry =
+      !OwnerMethod->hasLocalLinkage() &&
+      OwnerMethod->getVisibility() == llvm::GlobalValue::DefaultVisibility;
+  RegisterFn->setVisibility(ExportedRegistry
+                                ? llvm::GlobalValue::DefaultVisibility
+                                : llvm::GlobalValue::HiddenVisibility);
+  RegisterFn->setDSOLocal(!ExportedRegistry);
   RegisterFn->setComdat(getModule().getOrInsertComdat(RegisterName));
   addUsedGlobal(RegisterFn);
 
@@ -6778,11 +6801,11 @@ void CodeGenModule::PPExtEmitHandlerRegistrationCtor(
     RegisterFn = llvm::Function::Create(
         RegisterTy, llvm::GlobalValue::ExternalLinkage, RegisterName,
         &getModule());
+    RegisterFn->setVisibility(llvm::GlobalValue::DefaultVisibility);
+    RegisterFn->setDSOLocal(false);
   }
   assert(RegisterFn->getFunctionType() == RegisterTy &&
          "PPC cross-DSO registration declaration type mismatch");
-  RegisterFn->setVisibility(llvm::GlobalValue::DefaultVisibility);
-  RegisterFn->setDSOLocal(false);
 
   std::string CtorName = ManglePPHandlerCtor(Handler->getName());
   if (getModule().getFunction(CtorName))
