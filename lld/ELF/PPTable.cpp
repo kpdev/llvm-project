@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -62,9 +63,8 @@ static void forEachMarker(const InputSectionBase *sec, Fn fn) {
 PPTableSection::PPTableSection(Ctx &ctx, StringRef fnName, PPDesc desc,
                                std::vector<PPImplRecord> records)
     : SyntheticSection(ctx, ctx.saver.save("pp_table_" + fnName),
-                       (ctx.arg.isPic && ctx.arg.emachine == EM_X86_64)
-                           ? SHT_NOBITS
-                           : SHT_PROGBITS,
+                       (ctx.arg.isPic && !ctx.arg.writeAddends) ? SHT_NOBITS
+                                                                : SHT_PROGBITS,
                        SHF_ALLOC | SHF_WRITE, ctx.arg.wordsize),
       desc(std::move(desc)), records(std::move(records)) {}
 
@@ -80,13 +80,9 @@ bool PPTableSection::isNeeded() const { return !desc.specsStartNames.empty(); }
 void PPTableSection::finalizeRelocations() {
   if (!ctx.arg.isPic || !isNeeded())
     return;
-  if (ctx.arg.emachine != EM_X86_64) {
-    Err(ctx) << name
-             << ": PIC dispatch tables are currently supported only on x86-64";
-    return;
-  }
   if (!ctx.mainPart->relaDyn) {
-    Err(ctx) << name << ": missing .rela.dyn for position-independent output";
+    Err(ctx) << name << ": missing dynamic relocation section for "
+                "position-independent output";
     return;
   }
 
@@ -106,13 +102,13 @@ void PPTableSection::finalizeRelocations() {
       handler.sym->isExported = true;
       ctx.mainPart->relaDyn->addSymbolReloc(
           ctx.target->symbolicRel, *this, offset, *handler.sym,
-          handler.addend);
+          handler.addend, ctx.target->symbolicRel);
     } else if (handler.sym->isPreemptible) {
       // Preserve ELF symbol lookup and interposition for default-visible
       // handlers.
       ctx.mainPart->relaDyn->addSymbolReloc(
           ctx.target->symbolicRel, *this, offset, *handler.sym,
-          handler.addend);
+          handler.addend, ctx.target->symbolicRel);
     } else {
       // A locally bound handler can be fixed up by adding the DSO load bias.
       ctx.mainPart->relaDyn->addRelativeReloc(
@@ -169,9 +165,17 @@ void PPTableSection::verifyFinalLayout() const {
 }
 
 void PPTableSection::writeTo(uint8_t *buf) {
-  // SHT_NOBITS PIC tables are populated by the dynamic loader.
-  if (ctx.arg.isPic)
+  if (ctx.arg.isPic) {
+    // SHT_NOBITS PIC tables (RELA without --apply-dynamic-relocs) are
+    // populated entirely through relocation addends. For REL targets and
+    // --apply-dynamic-relocs, write the addends into the table cells so the
+    // dynamic loader can apply the relocations in place.
+    if (ctx.arg.writeAddends) {
+      std::memset(buf, 0, getSize());
+      ctx.target->relocateAlloc(*this, buf);
+    }
     return;
+  }
 
   auto startVAs = resolveStartVAs();
   if (!startVAs)

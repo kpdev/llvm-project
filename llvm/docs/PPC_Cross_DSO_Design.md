@@ -1,10 +1,10 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28, PR #29 and PR #30, covering versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints; not yet a complete or stable ABI.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28, PR #29, PR #30 and PR #31, covering versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints, and LP64/LLP64/ILP32 codegen portability; not yet a complete or stable ABI.
 
-**Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.
+**Target platform:** x86-64 and i386 ELF, with PIC shared libraries and a PIE/PIC executable. Generated code is also IR/object-emission tested for LLP64 and other ILP32 targets.
 
-**Baseline:** `pp-extension-v21.1.8` after PR #30.
+**Baseline:** `pp-extension-v21.1.8` after PR #31.
 
 ## 1. Supported lifecycle and scope
 
@@ -50,6 +50,8 @@ The registry is stored in the owner DSO. Its nodes are linked in during startup 
 
 A contributor must have a link-time dependency on the owner DSO so the registration symbol is available and the owner remains loaded. A specialized-only DSO emits a placeholder local PPC descriptor for LLD's legacy metadata pass; PIC dispatch does not consult that DSO-local table.
 
+LLD's legacy PIC dispatch-table pass supports ELF32 REL targets such as i386 as well as x86-64 ELF64 RELA. On REL targets, table cells are PROGBITS and store the relocation addend (`R_386_RELATIVE` for locally bound handlers or zero for `R_386_32` symbol relocations); on RELA targets, table cells remain `SHT_NOBITS` with addends carried in `.rela.dyn`.
+
 ## 4. Specialization identities and object layout
 
 For PIC code, Clang derives a deterministic 64-bit FNV-1a tag from the compiler's PPC specialization identifier. The unspecialized generalization value remains zero. The synthetic `__pp_specialization_type` field is widened from `int` to fixed-width 64-bit `long long` (rather than LP64-only `long`), so all participating modules must be rebuilt together and object layout is consistent across LP64 and LLP64 targets.
@@ -77,7 +79,7 @@ The implementation is a startup-loaded PIC prototype. The following areas remain
 - Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden and protected visibility, protected-owner extension, executable handler interposition, `-Bsymbolic` handler binding, specialization enumeration, metadata version mismatch, specialization layout mismatch, and method signature mismatch. Broader dependency-order permutations and additional conflicting-interposition combinations still need coverage.
 - Symbol-interposition combinations beyond the covered executable handler interposition case remain incomplete.
 - Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
-- The tag field now uses fixed-width 64-bit `long long`; generated allocation sizes use target `size_t`, synthetic tag and record/global alignments derive from the target data layout, pointer/tag conversions are width-aware, and generated libc attributes use target CPU/features rather than hard-coded x86-64 values. Cross-DSO runtime tests are still executed on x86-64 Linux only; LLP64/32-bit behavior is currently covered by IR-checked and object-emission codegen tests rather than full runtime CI.
+- The tag field now uses fixed-width 64-bit `long long`; generated allocation sizes use target `size_t`, synthetic tag and record/global alignments derive from the target data layout, pointer/tag conversions are width-aware, and generated libc attributes use target CPU/features rather than hard-coded x86-64 values. Cross-DSO runtime tests now run on x86-64 Linux and on a freestanding i386 Linux PIC executable/DSO configuration; LLP64 and other non-runtime target layouts remain covered by IR-checked and object-emission codegen tests.
 
 ## 7. Registration and dispatch semantics
 
@@ -98,7 +100,7 @@ The current prototype includes:
 5. Diagnostics on `stderr` for duplicate handler registration before aborting.
 6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
 7. Versioned v2 metadata ABI with explicit ABI version checks, canonical specialization names, layout fingerprints, method signature fingerprints, and deterministic diagnostics for version/signature/layout mismatch and identity collision.
-8. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration, metadata version mismatch, layout mismatch, signature mismatch, the v2 metadata IR shape, and LLP64/32-bit tag/size_t/layout IR portability.
+8. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration, metadata version mismatch, layout mismatch, signature mismatch, the v2 metadata IR shape, LLP64/32-bit tag/size_t/layout IR portability, and end-to-end i386 ELF32 cross-DSO PIC runtime/table relocation coverage.
 
 Before calling cross-DSO support complete, the project still needs:
 
