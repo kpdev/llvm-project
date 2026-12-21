@@ -7688,8 +7688,9 @@ void CodeGenModule::PPExtEmitSpecRegistrationCtor(
   std::string CtorName = ManglePPSpecRegistrationCtor(StructName);
   if (getModule().getFunction(CtorName))
     return;
+  std::string CanonicalName = GetPPCanonicalSpecName(StructName);
   auto *CanonData =
-      llvm::ConstantDataArray::getString(getLLVMContext(), StructName, true);
+      llvm::ConstantDataArray::getString(getLLVMContext(), CanonicalName, true);
   auto *CanonGV = new llvm::GlobalVariable(
       getModule(), CanonData->getType(), true, llvm::GlobalValue::PrivateLinkage,
       CanonData, ".pp.spec.canonical_name");

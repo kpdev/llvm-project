@@ -8,4 +8,4 @@
 // specialization registration must reject the ABI mismatch instead of silently
 // reusing whichever create_spec happened to register first.
 
-// CHECK: PPC cross-DSO specialization layout mismatch for __pp_struct_Figure__Circle in Figure
+// CHECK: PPC cross-DSO specialization layout mismatch for Figure.Circle in Figure

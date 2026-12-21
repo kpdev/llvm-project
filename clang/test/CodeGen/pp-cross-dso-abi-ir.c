@@ -15,7 +15,7 @@ void VisitFigure<struct Figure.Circle *f>() {}
 // CHECK: %pp.spec.registry.head.v2.Figure = type { i64, ptr }
 // CHECK: %pp.spec.registry.node.v2.Figure = type { ptr, ptr, i64, ptr, i64 }
 // CHECK: @__pp_spec_registry_head_v2_Figure = linkonce_odr global %pp.spec.registry.head.v2.Figure zeroinitializer, comdat, align 8
-// CHECK: c"__pp_struct_Figure__Circle
+// CHECK: c"Figure.Circle
 // CHECK: define internal void @__pp_register_spec_v2_Figure(ptr %0, i64 %1, ptr %2, i64 %3)
 // CHECK: %pp.version.ok = icmp eq i64 %pp.spec.version, 2
 // CHECK: call void @__pp_register_spec_v2_Figure(ptr @create_spec__pp_struct_Figure__Circle, i64 {{[0-9]+}}, ptr @.pp.spec.canonical_name{{.*}}, i64 {{-?[0-9]+}})

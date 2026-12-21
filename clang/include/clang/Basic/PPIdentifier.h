@@ -21,6 +21,7 @@
 #include <sstream>
 
 #include "clang/Basic/LLVM.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -376,6 +377,62 @@ DemanglePPStructSpecialization(StringRef Mangled) {
   StringRef Body = DemanglePPStruct(Mangled);
   auto Pos = Body.find("__");
   return {Body.substr(0, Pos), Body.substr(Pos + 2)};
+}
+
+/// Return the formal canonical qualified name for a PPC generalization or
+/// specialization identifier.
+///
+/// Internal record names encode a specialization as
+/// `__pp_struct_<base>__<component>...`. Nested specialization records
+/// concatenate two internal names with the separator
+/// `____pp_struct_` (the `__` component separator followed by the nested
+/// record's `__pp_struct_` prefix). The leading component of each nested chunk
+/// names the concrete tail record already introduced by the preceding
+/// component, so it is omitted from the canonical path. A trailing `_pp_ptr`
+/// component suffix is rendered as `*`.
+///
+/// Examples:
+///   "__pp_struct_Figure" -> "Figure"
+///   "__pp_struct_Figure__Circle" -> "Figure.Circle"
+///   "__pp_struct_Figure__Circle_pp_ptr" -> "Figure.Circle*"
+///   "__pp_struct_Figure__simple____pp_struct_SimpleFigure__rect" ->
+///       "Figure.simple.rect"
+inline std::string GetPPCanonicalSpecName(StringRef StructName) {
+  StringRef Body = StructName;
+  if (IsPPStructIdentifier(Body))
+    Body = Body.substr(kPPStructIdentifierPrefix.size());
+
+  SmallVector<StringRef, 8> Components;
+  while (!Body.empty()) {
+    auto [Chunk, Rest] = Body.split("____pp_struct_");
+    SmallVector<StringRef, 4> Parts;
+    Chunk.split(Parts, "__");
+    if (Parts.empty())
+      return StructName.str();
+    // The first component of a nested chunk repeats the concrete tail type of
+    // the preceding component (for example "SimpleFigure" in
+    // "Figure.simple" + "SimpleFigure.rect"); omit it from the qualified path.
+    size_t Start = Components.empty() || Parts.size() == 1 ? 0 : 1;
+    for (size_t I = Start; I < Parts.size(); ++I)
+      if (!Parts[I].empty())
+        Components.push_back(Parts[I]);
+    Body = Rest;
+  }
+  if (Components.empty())
+    return StructName.str();
+
+  std::string Canonical;
+  for (StringRef Component : Components) {
+    bool IsPtr = Component.ends_with(kPPPtrSuffix);
+    if (IsPtr)
+      Component = Component.drop_back(kPPPtrSuffix.size());
+    if (!Canonical.empty())
+      Canonical += '.';
+    Canonical += Component;
+    if (IsPtr)
+      Canonical += '*';
+  }
+  return Canonical;
 }
 
 inline StringRef DemanglePPDefaultHandler(StringRef Mangled) {

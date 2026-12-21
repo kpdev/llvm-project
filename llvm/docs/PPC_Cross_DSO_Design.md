@@ -1,10 +1,10 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28, PR #29, PR #30 and PR #31, covering versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints, and LP64/LLP64/ILP32 codegen portability; not yet a complete or stable ABI.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28, PR #29, PR #30, PR #31 and PR #32, covering versioned v2 cross-DSO metadata, formal canonical identities and layout/signature fingerprints, LP64/LLP64/ILP32 codegen portability, and i386 ELF32 runtime support; not yet a complete or stable ABI.
 
 **Target platform:** x86-64 and i386 ELF, with PIC shared libraries and a PIE/PIC executable. Generated code is also IR/object-emission tested for LLP64 and other ILP32 targets.
 
-**Baseline:** `pp-extension-v21.1.8` after PR #31.
+**Baseline:** `pp-extension-v21.1.8` after PR #32.
 
 ## 1. Supported lifecycle and scope
 
@@ -58,7 +58,17 @@ For PIC code, Clang derives a deterministic 64-bit FNV-1a tag from the compiler'
 
 This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled with an older tag layout are not ABI-compatible with this implementation. Non-PIC code continues to use LLD's dense local values, widened to the new field type. The synthesized `spec_index_cmp` builtin also returns `long long` so a matching 64-bit tag is not truncated; code assigning its result to `int` must be updated. The registry symbols carry a `v2` name suffix (`__pp_register_handler_v2_*`, `__pp_register_spec_v2_*`, `__pp_spec_registry_head_v2_*`) and generated registration code validates `kPPMetadataABIVersion = 2` at startup.
 
-**This identity scheme is still provisional, but v2 adds validation.** Specialization records carry the full canonical compiler struct identifier alongside the 64-bit tag, plus a layout fingerprint derived from the target data layout (size, alignment, field offsets, nested record names/layouts, and pointer width/alignment). Handler registration carries a fingerprint of the method's LLVM function signature (return type, parameter types, vararg). Registration rejects tag collisions with different canonical names, matching canonical names with different layouts, method signature mismatches, and metadata ABI version mismatches with diagnostics on `stderr` before terminating. Formal canonical qualified-name rules and additional target-specific ABI fingerprints remain future work.
+**This identity scheme is still provisional, but v2 adds validation.** Specialization records carry a formal canonical qualified name alongside the 64-bit tag, plus a layout fingerprint derived from the target data layout (size, alignment, field offsets, nested record names/layouts, and pointer width/alignment). Handler registration carries a fingerprint of the method's LLVM function signature (return type, parameter types, vararg). Registration rejects tag collisions with different canonical names, matching canonical names with different layouts, method signature mismatches, and metadata ABI version mismatches with diagnostics on `stderr` before terminating.
+
+Canonical specialization names follow these rules:
+
+- A generalization's canonical name is its source-level record identifier (for example `Figure`).
+- A specialization's canonical name is its generalization followed by its specialization components separated by `.` (for example `Figure.Circle`).
+- Nested specialization paths flatten into additional dotted components, omitting the repeated concrete tail type name at each nested boundary (for example `Figure.simple.rect` for the internal record `__pp_struct_Figure__simple____pp_struct_SimpleFigure__rect`).
+- A pointer specialization component renders the compiler's `_pp_ptr` suffix as `*` (for example `Figure.Circle*`).
+- Internal record and symbol names remain `__pp_struct_...`; the component separators `__`, the nested-record marker `____pp_struct_`, and the trailing pointer suffix `_pp_ptr` are reserved encodings in the canonical-name grammar.
+
+The synthetic tag-collision regression test rewrites specialization metadata to a shared tag and confirms that startup registration diagnoses different canonical names at the same tag. Additional target-specific ABI fingerprints remain future work.
 
 ## 5. Cross-DSO specialization enumeration
 
@@ -75,7 +85,7 @@ This sharing mechanism relies on normal ELF default-visibility symbol preemption
 
 The implementation is a startup-loaded PIC prototype. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch and enumeration paths work:
 
-- v2 adds canonical specialization names, layout fingerprints, method signature fingerprints, and metadata ABI version validation, but canonical names are still compiler-generated struct identifiers and a dedicated synthetic hash-collision regression test is still desirable.
+- v2 adds formal canonical specialization names, layout fingerprints, method signature fingerprints, metadata ABI version validation, and synthetic tag-collision diagnostics; additional target-specific ABI fingerprints remain future work.
 - Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden and protected visibility, protected-owner extension, executable handler interposition, `-Bsymbolic` handler binding, specialization enumeration, metadata version mismatch, specialization layout mismatch, and method signature mismatch. Broader dependency-order permutations and additional conflicting-interposition combinations still need coverage.
 - Symbol-interposition combinations beyond the covered executable handler interposition case remain incomplete.
 - Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
@@ -99,11 +109,11 @@ The current prototype includes:
 4. A placeholder descriptor for specialized-only DSO links.
 5. Diagnostics on `stderr` for duplicate handler registration before aborting.
 6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
-7. Versioned v2 metadata ABI with explicit ABI version checks, canonical specialization names, layout fingerprints, method signature fingerprints, and deterministic diagnostics for version/signature/layout mismatch and identity collision.
-8. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration, metadata version mismatch, layout mismatch, signature mismatch, the v2 metadata IR shape, LLP64/32-bit tag/size_t/layout IR portability, and end-to-end i386 ELF32 cross-DSO PIC runtime/table relocation coverage.
+7. Versioned v2 metadata ABI with explicit ABI version checks, formal canonical specialization qualified names, layout fingerprints, method signature fingerprints, and deterministic diagnostics for version/signature/layout mismatch and identity collision.
+8. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration, metadata version mismatch, layout mismatch, signature mismatch, canonical qualified names, synthetic tag-collision identity diagnostics, the v2 metadata IR shape, LLP64/32-bit tag/size_t/layout IR portability, and end-to-end i386 ELF32 cross-DSO PIC runtime/table relocation coverage.
 
 Before calling cross-DSO support complete, the project still needs:
 
-1. Formal canonical qualified-name/identity rules, a synthetic hash-collision regression test, and any additional target-specific ABI fingerprints.
+1. Any additional target-specific ABI fingerprints beyond the current layout/signature fingerprints.
 2. Broader interposition/visibility/dependency-order tests, and a support design for `-Bsymbolic` + process-wide specialization enumeration.
 3. Successful complete PPC CodeGen and LLD CI runs on the final implementation.
