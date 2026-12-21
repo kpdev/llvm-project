@@ -1903,11 +1903,17 @@ private:
       llvm::Function *Handler, StringRef MMName,
       const FunctionDecl::MMParams &Gens);
   void PPExtEmitFatal(llvm::BasicBlock *BB, StringRef Message);
+  void PPExtEmitFatalFormat(llvm::BasicBlock *BB, StringRef Format,
+                            ArrayRef<llvm::Value *> Args);
   llvm::StructType *PPExtGetSpecRegistryNodeType(StringRef GenName);
+  llvm::StructType *PPExtGetSpecRegistryHeadType(StringRef GenName);
   llvm::GlobalVariable *PPExtGetOrCreateSpecRegistryHead(StringRef GenName);
   llvm::Function *PPExtGetOrCreateSpecRegisterFn(StringRef GenName);
   void PPExtEmitSpecRegistrationCtor(StringRef GenName, StringRef StructName,
-                                     llvm::Function *CreateSpec, uint64_t Tag);
+                                     llvm::Function *CreateSpec, uint64_t Tag,
+                                     uint64_t LayoutFingerprint);
+  uint64_t PPExtLayoutFingerprint(StringRef TypeName);
+  uint64_t PPExtMethodSignatureFingerprint(llvm::FunctionType *FnTy);
   void PPExtEmitGetSpecSizePIC(llvm::Function *F, StringRef GenName);
   void PPExtEmitGetSpecPtrPIC(llvm::Function *F, StringRef GenName);
   llvm::Function *

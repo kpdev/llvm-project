@@ -1,6 +1,6 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28 and PR #29, covering startup-loaded cross-DSO dispatch, specialization enumeration, and visibility/interposition behavior; not yet a complete or stable ABI.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28 and PR #29, extended with versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints; not yet a complete or stable ABI.
 
 **Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.
 
@@ -54,17 +54,17 @@ A contributor must have a link-time dependency on the owner DSO so the registrat
 
 For PIC code, Clang derives a deterministic 64-bit FNV-1a tag from the compiler's PPC specialization identifier. The unspecialized generalization value remains zero. The synthetic `__pp_specialization_type` field is widened from `int` to LP64 `long`, so all participating modules must be rebuilt together.
 
-This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled with the previous 32-bit tag layout are not ABI-compatible with this implementation. Non-PIC code continues to use LLD's dense local values, widened to the new field type. The synthesized `spec_index_cmp` builtin also returns `long` so a matching 64-bit tag is not truncated; code assigning its result to `int` must be updated. The owner registry symbols carry a `v1` name prefix to make this prototype ABI distinguishable from future revisions.
+This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled with the previous 32-bit tag layout are not ABI-compatible with this implementation. Non-PIC code continues to use LLD's dense local values, widened to the new field type. The synthesized `spec_index_cmp` builtin also returns `long` so a matching 64-bit tag is not truncated; code assigning its result to `int` must be updated. The registry symbols carry a `v2` name suffix (`__pp_register_handler_v2_*`, `__pp_register_spec_v2_*`, `__pp_spec_registry_head_v2_*`) and generated registration code validates `kPPMetadataABIVersion = 2` at startup.
 
-**This identity scheme is still provisional.** The current PPC naming model is not a complete canonical identity system, and the prototype does not yet perform a comprehensive cross-DSO layout fingerprint check. Hash collisions or same-named but ABI-incompatible record definitions must be rejected by a future versioned descriptor/registration contract before this can be treated as a stable ABI.
+**This identity scheme is still provisional, but v2 adds validation.** Specialization records carry the full canonical compiler struct identifier alongside the 64-bit tag, plus a layout fingerprint derived from the target data layout (size, alignment, field offsets, nested record names/layouts). Handler registration carries a fingerprint of the method's LLVM function signature (return type, parameter types, vararg). Registration rejects tag collisions with different canonical names, matching canonical names with different layouts, method signature mismatches, and metadata ABI version mismatches with diagnostics on `stderr` before terminating. Formal canonical qualified-name rules and additional target-specific ABI fingerprints remain future work.
 
 ## 5. Cross-DSO specialization enumeration
 
 In PIC code, a specialization may be contributed by the executable or any startup-loaded DSO, and several TUs may redundantly contribute the same specialization through a shared header. For each generalization, Clang therefore emits a startup-populated process-wide specialization registry:
 
-- Each marker record created for the generalization emits an internal registration constructor that supplies its `create_spec` function and stable identity tag.
-- The registry head is a weak, default-visibility, preemptible global (`__pp_spec_registry_head_v1_<Gen>`). The dynamic loader binds references from the executable and participating DSOs to one shared definition, providing a process-wide registry without a mandatory runtime DSO.
-- Registry nodes are `{ next, create_spec, i64 tag }`. Registration inserts nodes in ascending stable-tag order (the base generalization tag 0 first) and ignores duplicate tags, so enumeration is deduplicated and independent of DSO load order. The current comparator is deliberately simple and linear.
+- Each marker record created for the generalization emits an internal registration constructor that supplies its `create_spec` function, stable identity tag, canonical compiler struct name, and layout fingerprint.
+- The registry head is a weak, default-visibility, preemptible global (`__pp_spec_registry_head_v2_<Gen>`) of type `{ i64 abi_version, ptr head }`. The first registration initializes the version and every registration validates it; the dynamic loader binds references from the executable and participating DSOs to one shared definition, providing a process-wide registry without a mandatory runtime DSO.
+- Registry nodes are `{ next, create_spec, i64 tag, ptr canonical_name, i64 layout_fingerprint }`. Registration inserts nodes in ascending stable-tag order (the base generalization tag 0 first). A duplicate tag is accepted only when both the canonical name and layout fingerprint match (benign repeated header contribution); a differing name reports an identity collision and a differing layout reports an ABI layout mismatch. Enumeration is therefore deduplicated, validated, and independent of DSO load order. The current comparator is deliberately simple and linear.
 - `get_spec_size(Generalization)` and `get_spec_ptr(Generalization, index)` traverse this sorted registry in PIC mode. Negative or out-of-range indices return null. Non-PIC code retains the link-local `pp_specs_*` section behavior.
 
 This sharing mechanism relies on normal ELF default-visibility symbol preemption. Link options such as `-Bsymbolic` that bind symbols locally within a DSO break the single-registry property for specialization enumeration; `-Bsymbolic` is therefore not supported when process-wide `get_spec_size`/`get_spec_ptr` enumeration is required (handler dispatch and registration still work). Dedicated handling is needed before supporting that combination.
@@ -73,9 +73,9 @@ This sharing mechanism relies on normal ELF default-visibility symbol preemption
 
 The implementation is a startup-loaded PIC prototype. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch and enumeration paths work:
 
-- Comprehensive generalization layout fingerprints, canonical type/method identities, and complete method call-signature validation are not yet implemented.
-- Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden and protected visibility, protected-owner extension, executable handler interposition, `-Bsymbolic` handler binding, and specialization enumeration. Broader dependency-order permutations, ABI-mismatch, and hash-collision diagnostics still need coverage.
-- Duplicate/conflicting symbol interposition combinations and version mismatch validation remain incomplete.
+- v2 adds canonical specialization names, layout fingerprints, method signature fingerprints, and metadata ABI version validation, but canonical names are still compiler-generated struct identifiers and a dedicated synthetic hash-collision regression test is still desirable.
+- Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden and protected visibility, protected-owner extension, executable handler interposition, `-Bsymbolic` handler binding, specialization enumeration, metadata version mismatch, specialization layout mismatch, and method signature mismatch. Broader dependency-order permutations and additional conflicting-interposition combinations still need coverage.
+- Symbol-interposition combinations beyond the covered executable handler interposition case remain incomplete.
 - Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
 - The fixed-width tag field is LP64 `long` in this prototype; LLP64/32-bit targets are not yet supported.
 
@@ -83,7 +83,7 @@ The implementation is a startup-loaded PIC prototype. The following areas remain
 
 The registry is populated only by loader-run compiler-generated initialization functions. Since user-defined startup constructors are rejected, user code cannot call PPC dispatch while registration is in progress.
 
-A multimethod handler registration with an already-present exact dispatch tuple is an error. The current prototype reports the method on `stderr` and terminates. It does not silently select whichever handler happened to register first. For unique handler tuples, prepending to a linked list is order-independent; for specialization enumeration, sorted insertion by stable tag provides order-independent indexing.
+A multimethod handler registration with an already-present exact dispatch tuple is an error. The current prototype reports the method on `stderr` and terminates. It does not silently select whichever handler happened to register first. Metadata version and method signature fingerprint mismatches are checked before insertion and reported with distinct diagnostics. For unique handler tuples, prepending to a linked list is order-independent; for specialization enumeration, sorted insertion by stable tag provides order-independent indexing, with canonical-name/layout validation on duplicate tags.
 
 The generated owner dispatcher compares all tag axes in their declared order. On an exact match it calls the registered handler using the owner's method function type; otherwise it calls the cloned default handler. The non-PIC local table path is retained separately for existing single-link executables.
 
@@ -97,10 +97,11 @@ The current prototype includes:
 4. A placeholder descriptor for specialized-only DSO links.
 5. Diagnostics on `stderr` for duplicate handler registration before aborting.
 6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
-7. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
+7. Versioned v2 metadata ABI with explicit ABI version checks, canonical specialization names, layout fingerprints, method signature fingerprints, and deterministic diagnostics for version/signature/layout mismatch and identity collision.
+8. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration, metadata version mismatch, layout mismatch, signature mismatch, and the v2 metadata IR shape.
 
 Before calling cross-DSO support complete, the project still needs:
 
-1. A versioned metadata ABI with canonical type and method identities, layout/signature fingerprints, and collision diagnostics.
-2. ABI-mismatch/interposition hardening, broader multi-DSO dependency-order permutation tests, and any support design for `-Bsymbolic` + process-wide specialization enumeration.
+1. Formal canonical qualified-name/identity rules, a synthetic hash-collision regression test, and any additional target-specific ABI fingerprints.
+2. Broader interposition/visibility/dependency-order tests, and a support design for `-Bsymbolic` + process-wide specialization enumeration.
 3. Successful complete PPC CodeGen and LLD CI runs on the final implementation.
