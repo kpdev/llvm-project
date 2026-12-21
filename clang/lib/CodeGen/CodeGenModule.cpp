@@ -6746,12 +6746,20 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
   new llvm::StoreInst(NewNode, Head, Insert);
   llvm::ReturnInst::Create(getLLVMContext(), Insert);
 
-  auto *PutsFn = getModule().getFunction("puts");
-  if (!PutsFn) {
-    auto *PutsTy =
+  auto *FputsFn = getModule().getFunction("fputs");
+  if (!FputsFn) {
+    auto *FputsTy = llvm::FunctionType::get(Int32Ty,
+                                             {VoidPtrTy, VoidPtrTy},
+                                             /*isVarArg=*/false);
+    FputsFn = llvm::Function::Create(
+        FputsTy, llvm::GlobalValue::ExternalLinkage, "fputs", &getModule());
+  }
+  auto *FflushFn = getModule().getFunction("fflush");
+  if (!FflushFn) {
+    auto *FflushTy =
         llvm::FunctionType::get(Int32Ty, {VoidPtrTy}, /*isVarArg=*/false);
-    PutsFn = llvm::Function::Create(
-        PutsTy, llvm::GlobalValue::ExternalLinkage, "puts", &getModule());
+    FflushFn = llvm::Function::Create(
+        FflushTy, llvm::GlobalValue::ExternalLinkage, "fflush", &getModule());
   }
   auto *AbortFn = getModule().getFunction("abort");
   if (!AbortFn) {
@@ -6772,8 +6780,22 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
         llvm::ConstantInt::get(Int32Ty, 0)};
     auto *TextPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(
         Text->getType(), TextGV, StringIndices);
-    llvm::Value *PutsArgs[] = {TextPtr};
-    llvm::CallInst::Create(PutsFn->getFunctionType(), PutsFn, PutsArgs, "", BB);
+    // Write to stderr and flush before aborting: stdout is block-buffered when
+    // redirected and abort() does not flush stdio buffers.
+    auto *StderrGV = getModule().getGlobalVariable("stderr");
+    if (!StderrGV) {
+      StderrGV = new llvm::GlobalVariable(getModule(), VoidPtrTy, false,
+                                          llvm::GlobalValue::ExternalLinkage,
+                                          nullptr, "stderr");
+      StderrGV->setAlignment(llvm::MaybeAlign(8));
+    }
+    auto *StderrPtr = new llvm::LoadInst(VoidPtrTy, StderrGV, "", BB);
+    llvm::Value *FputsArgs[] = {TextPtr, StderrPtr};
+    llvm::CallInst::Create(FputsFn->getFunctionType(), FputsFn, FputsArgs, "",
+                           BB);
+    llvm::Value *FflushArgs[] = {StderrPtr};
+    llvm::CallInst::Create(FflushFn->getFunctionType(), FflushFn, FflushArgs,
+                           "", BB);
     llvm::CallInst::Create(AbortFn->getFunctionType(), AbortFn, {}, "", BB);
     new llvm::UnreachableInst(getLLVMContext(), BB);
   };
