@@ -1,8 +1,10 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype in PR #24; not yet a complete or stable ABI.  
-**Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.  
-**Baseline:** `pp-extension-v21.1.8` after PR #23.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24 and PR #26, extended with cross-DSO specialization enumeration; not yet a complete or stable ABI.
+
+**Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.
+
+**Baseline:** `pp-extension-v21.1.8` after PR #24 and PR #26.
 
 ## 1. Supported lifecycle and scope
 
@@ -44,7 +46,7 @@ The DSO that defines a multimethod's default handler owns that method's registry
 4. That initialization function calls the owner's exported registration API with the handler pointer and the specialization identity for every dispatch axis.
 5. The owner dispatcher scans its registry for an exact dispatch tuple. It invokes the matching handler or calls the original default implementation if no exact tuple is registered.
 
-The registry is stored in the owner DSO. Its nodes are linked in during startup and are never removed. Registration checks for duplicate tag tuples and terminates deterministically instead of making duplicate resolution depend on DSO load order. For unique tuples, insertion order does not change the lookup result. Multi-parameter tuple order is preserved.
+The registry is stored in the owner DSO. Its nodes are linked in during startup and are never removed. Registration checks for duplicate tag tuples and reports a diagnostic on `stderr` (flushed before termination) instead of making duplicate resolution depend on DSO load order. For unique tuples, insertion order does not change the lookup result. Multi-parameter tuple order is preserved.
 
 A contributor must have a link-time dependency on the owner DSO so the registration symbol is available and the owner remains loaded. A specialized-only DSO emits a placeholder local PPC descriptor for LLD's legacy metadata pass; PIC dispatch does not consult that DSO-local table.
 
@@ -56,39 +58,49 @@ This is a deliberate PPC object-layout/ABI change. Objects and DSOs compiled wit
 
 **This identity scheme is still provisional.** The current PPC naming model is not a complete canonical identity system, and the prototype does not yet perform a comprehensive cross-DSO layout fingerprint check. Hash collisions or same-named but ABI-incompatible record definitions must be rejected by a future versioned descriptor/registration contract before this can be treated as a stable ABI.
 
-## 5. Current compatibility boundaries
+## 5. Cross-DSO specialization enumeration
 
-The implementation in PR #24 is specifically a multimethod-dispatch milestone. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch path works:
+In PIC code, a specialization may be contributed by the executable or any startup-loaded DSO, and several TUs may redundantly contribute the same specialization through a shared header. For each generalization, Clang therefore emits a startup-populated process-wide specialization registry:
 
-- `get_spec_ptr` and `get_spec_size` still enumerate the local link's `pp_specs_*` section; they do not yet expose a process-wide union of specializations contributed by other DSOs.
-- Comprehensive generalization layout fingerprints and complete method call-signature validation are not yet implemented.
-- The initial runtime test covers one owner DSO and one contributing DSO. Three-DSO, transitive-dependency, and load-order permutation tests remain to be added.
-- Protected/default/hidden visibility behavior and all symbol-interposition combinations need additional tests.
-- The registry uses a linked list, prioritizing a small initial implementation over optimized lookup. A sparse hash-based index may be appropriate after semantics are fixed.
+- Each marker record created for the generalization emits an internal registration constructor that supplies its `create_spec` function and stable identity tag.
+- The registry head is a weak, default-visibility, preemptible global (`__pp_spec_registry_head_v1_<Gen>`). The dynamic loader binds references from the executable and participating DSOs to one shared definition, providing a process-wide registry without a mandatory runtime DSO.
+- Registry nodes are `{ next, create_spec, i64 tag }`. Registration inserts nodes in ascending stable-tag order (the base generalization tag 0 first) and ignores duplicate tags, so enumeration is deduplicated and independent of DSO load order. The current comparator is deliberately simple and linear.
+- `get_spec_size(Generalization)` and `get_spec_ptr(Generalization, index)` traverse this sorted registry in PIC mode. Negative or out-of-range indices return null. Non-PIC code retains the link-local `pp_specs_*` section behavior.
 
-## 6. Registration and dispatch semantics
+This sharing mechanism relies on normal ELF default-visibility symbol preemption. Link options such as `-Bsymbolic` that bind symbols locally within a DSO can break the single-registry property and require dedicated handling/tests before being supported.
+
+## 6. Current compatibility boundaries
+
+The implementation is a startup-loaded PIC prototype. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch and enumeration paths work:
+
+- Comprehensive generalization layout fingerprints, canonical type/method identities, and complete method call-signature validation are not yet implemented.
+- Cross-DSO tests currently cover two/three contributors, multi-axis dispatch, duplicate registration, hidden visibility, and opposite link orders. Transitive-dependency permutations, `-Bsymbolic`, protected visibility, ABI-mismatch, and hash-collision diagnostics still need coverage.
+- Duplicate/conflicting symbol interposition combinations and version mismatch validation remain incomplete.
+- Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
+- The fixed-width tag field is LP64 `long` in this prototype; LLP64/32-bit targets are not yet supported.
+
+## 7. Registration and dispatch semantics
 
 The registry is populated only by loader-run compiler-generated initialization functions. Since user-defined startup constructors are rejected, user code cannot call PPC dispatch while registration is in progress.
 
-A registration with an already-present exact dispatch tuple is an error. The current prototype reports the method and terminates. It does not silently select whichever handler happened to register first. For unique tuples, prepending to a linked list is order-independent.
+A multimethod handler registration with an already-present exact dispatch tuple is an error. The current prototype reports the method on `stderr` and terminates. It does not silently select whichever handler happened to register first. For unique handler tuples, prepending to a linked list is order-independent; for specialization enumeration, sorted insertion by stable tag provides order-independent indexing.
 
 The generated owner dispatcher compares all tag axes in their declared order. On an exact match it calls the registered handler using the owner's method function type; otherwise it calls the cloned default handler. The non-PIC local table path is retained separately for existing single-link executables.
 
-## 7. Implementation and validation plan
+## 8. Implementation and validation plan
 
-PR #24 currently includes:
+The current prototype includes:
 
 1. 64-bit PIC specialization tags and the corresponding object-field layout change.
 2. Owner-local method registration functions and startup registration constructors.
 3. PIC dispatch through the owner's registry with default-handler fallback.
 4. A placeholder descriptor for specialized-only DSO links.
-5. A two-DSO runtime test and a negative test for user-defined startup constructors.
+5. Diagnostics on `stderr` for duplicate handler registration before aborting.
+6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
+7. Regression tests for two-DSO dispatch, user-defined constructor rejection, hidden owner visibility, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
 
 Before calling cross-DSO support complete, the project still needs:
 
-1. A versioned metadata ABI with stable canonical type and method identities, layout/signature fingerprints, and collision diagnostics.
-2. A process-wide or owner-specific specialization enumeration API for `get_spec_ptr`/`get_spec_size`.
-3. Two- and three-DSO tests, including transitive dependencies and load-order permutations.
-4. Visibility, `-Bsymbolic`, duplicate-registration, ABI-mismatch, and multi-axis dispatch tests.
-5. Successful complete PPC CodeGen and LLD CI runs.
-
+1. A versioned metadata ABI with canonical type and method identities, layout/signature fingerprints, and collision diagnostics.
+2. Three-DSO and transitive-dependency load-order permutation tests, plus `-Bsymbolic`, protected-visibility, ABI-mismatch, and interposition tests.
+3. Successful complete PPC CodeGen and LLD CI runs on the final implementation.

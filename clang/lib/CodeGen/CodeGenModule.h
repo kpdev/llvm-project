@@ -1902,6 +1902,14 @@ private:
   void PPExtEmitHandlerRegistrationCtor(
       llvm::Function *Handler, StringRef MMName,
       const FunctionDecl::MMParams &Gens);
+  void PPExtEmitFatal(llvm::BasicBlock *BB, StringRef Message);
+  llvm::StructType *PPExtGetSpecRegistryNodeType(StringRef GenName);
+  llvm::GlobalVariable *PPExtGetOrCreateSpecRegistryHead(StringRef GenName);
+  llvm::Function *PPExtGetOrCreateSpecRegisterFn(StringRef GenName);
+  void PPExtEmitSpecRegistrationCtor(StringRef GenName, StringRef StructName,
+                                     llvm::Function *CreateSpec, uint64_t Tag);
+  void PPExtEmitGetSpecSizePIC(llvm::Function *F, StringRef GenName);
+  void PPExtEmitGetSpecPtrPIC(llvm::Function *F, StringRef GenName);
   llvm::Function *
   ExtractDefaultPPMMImplementation(llvm::Function *F,
                                    const clang::FunctionDecl *FD);

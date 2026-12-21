@@ -6746,63 +6746,11 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
   new llvm::StoreInst(NewNode, Head, Insert);
   llvm::ReturnInst::Create(getLLVMContext(), Insert);
 
-  auto *FputsFn = getModule().getFunction("fputs");
-  if (!FputsFn) {
-    auto *FputsTy = llvm::FunctionType::get(Int32Ty,
-                                             {VoidPtrTy, VoidPtrTy},
-                                             /*isVarArg=*/false);
-    FputsFn = llvm::Function::Create(
-        FputsTy, llvm::GlobalValue::ExternalLinkage, "fputs", &getModule());
-  }
-  auto *FflushFn = getModule().getFunction("fflush");
-  if (!FflushFn) {
-    auto *FflushTy =
-        llvm::FunctionType::get(Int32Ty, {VoidPtrTy}, /*isVarArg=*/false);
-    FflushFn = llvm::Function::Create(
-        FflushTy, llvm::GlobalValue::ExternalLinkage, "fflush", &getModule());
-  }
-  auto *AbortFn = getModule().getFunction("abort");
-  if (!AbortFn) {
-    auto *AbortTy = llvm::FunctionType::get(VoidTy, /*isVarArg=*/false);
-    AbortFn = llvm::Function::Create(
-        AbortTy, llvm::GlobalValue::ExternalLinkage, "abort", &getModule());
-  }
-  auto EmitFatal = [&](llvm::BasicBlock *BB, StringRef Message) {
-    auto *Text = llvm::ConstantDataArray::getString(getLLVMContext(), Message,
-                                                    /*AddNull=*/true);
-    auto *TextGV = new llvm::GlobalVariable(
-        getModule(), Text->getType(), true,
-        llvm::GlobalValue::PrivateLinkage, Text, ".pp.registry.error");
-    TextGV->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
-    TextGV->setAlignment(llvm::MaybeAlign(1));
-    llvm::Constant *StringIndices[] = {
-        llvm::ConstantInt::get(Int32Ty, 0),
-        llvm::ConstantInt::get(Int32Ty, 0)};
-    auto *TextPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(
-        Text->getType(), TextGV, StringIndices);
-    // Write to stderr and flush before aborting: stdout is block-buffered when
-    // redirected and abort() does not flush stdio buffers.
-    auto *StderrGV = getModule().getGlobalVariable("stderr");
-    if (!StderrGV) {
-      StderrGV = new llvm::GlobalVariable(getModule(), VoidPtrTy, false,
-                                          llvm::GlobalValue::ExternalLinkage,
-                                          nullptr, "stderr");
-      StderrGV->setAlignment(llvm::MaybeAlign(8));
-    }
-    auto *StderrPtr = new llvm::LoadInst(VoidPtrTy, StderrGV, "", BB);
-    llvm::Value *FputsArgs[] = {TextPtr, StderrPtr};
-    llvm::CallInst::Create(FputsFn->getFunctionType(), FputsFn, FputsArgs, "",
-                           BB);
-    llvm::Value *FflushArgs[] = {StderrPtr};
-    llvm::CallInst::Create(FflushFn->getFunctionType(), FflushFn, FflushArgs,
-                           "", BB);
-    llvm::CallInst::Create(AbortFn->getFunctionType(), AbortFn, {}, "", BB);
-    new llvm::UnreachableInst(getLLVMContext(), BB);
-  };
-  EmitFatal(Duplicate,
-            ("PPC duplicate cross-DSO handler registration for " +
-             MMName.str()));
-  EmitFatal(AllocFailure, "PPC cross-DSO handler registry allocation failed");
+  PPExtEmitFatal(Duplicate,
+                 ("PPC duplicate cross-DSO handler registration for " +
+                  MMName.str()));
+  PPExtEmitFatal(AllocFailure,
+                 "PPC cross-DSO handler registry allocation failed");
 
   return NodeTy;
 }
@@ -7079,6 +7027,8 @@ void CodeGenModule::PPExtEmitGlobalTags() {
   }
 }
 
+static uint64_t PPExtStableTagValue(StringRef Name);
+
 llvm::GlobalVariable* CodeGenModule::PPExtGetOrCreateSpecMarker(StringRef Name) {
   // Name is either a specialization ("__pp_struct_Figure__rect") or "void".
   StringRef genName = Name;
@@ -7128,7 +7078,354 @@ llvm::GlobalVariable* CodeGenModule::PPExtGetOrCreateSpecMarker(StringRef Name) 
   marker->setSection(ManglePPSpecsSection(genName));
   marker->setComdat(getModule().getOrInsertComdat(markerName));
   addUsedGlobal(marker);
+
+  if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+    // Cross-DSO PIC code enumerates specializations from a startup-populated
+    // process-wide registry instead of the link-local pp_specs_* section.
+    uint64_t Tag = IsPPStructSpecialization(structName)
+                       ? PPExtStableTagValue(structName)
+                       : 0;
+    PPExtEmitSpecRegistrationCtor(genName, structName, createSpec, Tag);
+  }
   return marker;
+}
+
+void CodeGenModule::PPExtEmitFatal(llvm::BasicBlock *BB, StringRef Message) {
+  auto *FputsFn = getModule().getFunction("fputs");
+  if (!FputsFn) {
+    auto *FputsTy = llvm::FunctionType::get(
+        Int32Ty, {VoidPtrTy, VoidPtrTy}, /*isVarArg=*/false);
+    FputsFn = llvm::Function::Create(
+        FputsTy, llvm::GlobalValue::ExternalLinkage, "fputs", &getModule());
+  }
+  auto *FflushFn = getModule().getFunction("fflush");
+  if (!FflushFn) {
+    auto *FflushTy =
+        llvm::FunctionType::get(Int32Ty, {VoidPtrTy}, /*isVarArg=*/false);
+    FflushFn = llvm::Function::Create(
+        FflushTy, llvm::GlobalValue::ExternalLinkage, "fflush", &getModule());
+  }
+  auto *AbortFn = getModule().getFunction("abort");
+  if (!AbortFn) {
+    auto *AbortTy = llvm::FunctionType::get(VoidTy, /*isVarArg=*/false);
+    AbortFn = llvm::Function::Create(
+        AbortTy, llvm::GlobalValue::ExternalLinkage, "abort", &getModule());
+  }
+
+  auto *Text = llvm::ConstantDataArray::getString(getLLVMContext(), Message,
+                                                  /*AddNull=*/true);
+  auto *TextGV = new llvm::GlobalVariable(
+      getModule(), Text->getType(), true, llvm::GlobalValue::PrivateLinkage,
+      Text, ".pp.registry.error");
+  TextGV->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+  TextGV->setAlignment(llvm::MaybeAlign(1));
+  llvm::Constant *StringIndices[] = {llvm::ConstantInt::get(Int32Ty, 0),
+                                     llvm::ConstantInt::get(Int32Ty, 0)};
+  auto *TextPtr = llvm::ConstantExpr::getInBoundsGetElementPtr(
+      Text->getType(), TextGV, StringIndices);
+
+  // Write to stderr and flush before aborting: stdout is block-buffered when
+  // redirected and abort() does not flush stdio buffers.
+  auto *StderrGV = getModule().getGlobalVariable("stderr");
+  if (!StderrGV) {
+    StderrGV = new llvm::GlobalVariable(getModule(), VoidPtrTy, false,
+                                        llvm::GlobalValue::ExternalLinkage,
+                                        nullptr, "stderr");
+    StderrGV->setAlignment(llvm::MaybeAlign(8));
+  }
+  auto *StderrPtr = new llvm::LoadInst(VoidPtrTy, StderrGV, "", BB);
+  llvm::Value *FputsArgs[] = {TextPtr, StderrPtr};
+  llvm::CallInst::Create(FputsFn->getFunctionType(), FputsFn, FputsArgs, "",
+                         BB);
+  llvm::Value *FflushArgs[] = {StderrPtr};
+  llvm::CallInst::Create(FflushFn->getFunctionType(), FflushFn, FflushArgs, "",
+                         BB);
+  llvm::CallInst::Create(AbortFn->getFunctionType(), AbortFn, {}, "", BB);
+  new llvm::UnreachableInst(getLLVMContext(), BB);
+}
+
+llvm::StructType *
+CodeGenModule::PPExtGetSpecRegistryNodeType(StringRef GenName) {
+  std::string NodeTypeName = ManglePPSpecRegistryNode(GenName);
+  auto *NodeTy =
+      llvm::StructType::getTypeByName(getLLVMContext(), NodeTypeName);
+  if (!NodeTy)
+    NodeTy = llvm::StructType::create(getLLVMContext(), NodeTypeName);
+  if (NodeTy->isOpaque()) {
+    // next, create_spec, stable tag
+    SmallVector<llvm::Type *, 4> Fields = {VoidPtrTy, VoidPtrTy, Int64Ty};
+    NodeTy->setBody(Fields, /*isPacked=*/false);
+  }
+  assert(NodeTy->getNumElements() == 3 &&
+         "PPC spec registry type reused with an unexpected layout");
+  return NodeTy;
+}
+
+llvm::GlobalVariable *
+CodeGenModule::PPExtGetOrCreateSpecRegistryHead(StringRef GenName) {
+  // This is intentionally a weak, default-visibility, preemptible global:
+  // independently linked DSOs and the executable all bind their references to
+  // the single definition selected by the dynamic loader, forming one shared
+  // process-wide registry without a mandatory runtime DSO.
+  std::string HeadName = ManglePPSpecRegistryHead(GenName);
+  auto *Head = getModule().getGlobalVariable(HeadName);
+  if (!Head) {
+    Head = new llvm::GlobalVariable(
+        getModule(), VoidPtrTy, false, llvm::GlobalValue::LinkOnceODRLinkage,
+        llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(VoidPtrTy)),
+        HeadName);
+    Head->setVisibility(llvm::GlobalValue::DefaultVisibility);
+    Head->setDSOLocal(false);
+    Head->setComdat(getModule().getOrInsertComdat(HeadName));
+    addUsedGlobal(Head);
+  }
+  return Head;
+}
+
+llvm::Function *
+CodeGenModule::PPExtGetOrCreateSpecRegisterFn(StringRef GenName) {
+  std::string RegisterName = ManglePPRegisterSpec(GenName);
+  if (auto *Existing = getModule().getFunction(RegisterName))
+    return Existing;
+
+  auto *NodeTy = PPExtGetSpecRegistryNodeType(GenName);
+  auto *Head = PPExtGetOrCreateSpecRegistryHead(GenName);
+  auto *RegisterTy = llvm::FunctionType::get(
+      VoidTy, {VoidPtrTy, Int64Ty}, /*isVarArg=*/false);
+  auto *RegisterFn = llvm::Function::Create(
+      RegisterTy, llvm::GlobalValue::InternalLinkage, RegisterName,
+      &getModule());
+  addUsedGlobal(RegisterFn);
+
+  auto *Entry =
+      llvm::BasicBlock::Create(getLLVMContext(), "entry", RegisterFn);
+  auto *Loop =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.loop", RegisterFn);
+  auto *CheckTag =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.check", RegisterFn);
+  auto *CheckOrder =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.order", RegisterFn);
+  auto *Advance =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.advance", RegisterFn);
+  auto *Allocate =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.allocate", RegisterFn);
+  auto *Insert =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.insert", RegisterFn);
+  auto *ReturnBB =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.return", RegisterFn);
+  auto *AllocFailure =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.alloc.failure", RegisterFn);
+
+  auto *Null = llvm::ConstantPointerNull::get(
+      llvm::cast<llvm::PointerType>(VoidPtrTy));
+  llvm::BranchInst::Create(Loop, Entry);
+
+  // Insert into a singly-linked list sorted by stable specialization tag.
+  // This makes enumeration order independent of DSO load order. The base
+  // generalization has tag 0 and therefore sorts first.
+  auto *Slot = llvm::PHINode::Create(VoidPtrTy, 2, "pp.slot", Loop);
+  Slot->addIncoming(Head, Entry);
+  auto *Current = new llvm::LoadInst(VoidPtrTy, Slot, "pp.current", Loop);
+  auto *AtEnd = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      Current, Null, "pp.end", Loop);
+  llvm::BranchInst::Create(Allocate, CheckTag, AtEnd, Loop);
+
+  auto *TagPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 2)},
+      "pp.tag.ptr", CheckTag);
+  auto *CurTag = new llvm::LoadInst(Int64Ty, TagPtr, "pp.tag", CheckTag);
+  auto *ArgTag = RegisterFn->getArg(1);
+  auto *IsDuplicate = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      CurTag, ArgTag, "pp.duplicate", CheckTag);
+  llvm::BranchInst::Create(ReturnBB, CheckOrder, IsDuplicate, CheckTag);
+  auto *ShouldInsert = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_UGT,
+      CurTag, ArgTag, "pp.insert.before", CheckOrder);
+  llvm::BranchInst::Create(Allocate, Advance, ShouldInsert, CheckOrder);
+
+  auto *NextSlot = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 0)},
+      "pp.next.slot", Advance);
+  llvm::BranchInst::Create(Loop, Advance);
+  Slot->addIncoming(NextSlot, Advance);
+
+  auto *MallocFn = getModule().getFunction("malloc");
+  if (!MallocFn) {
+    auto *MallocTy =
+        llvm::FunctionType::get(VoidPtrTy, {Int64Ty}, /*isVarArg=*/false);
+    MallocFn = llvm::Function::Create(
+        MallocTy, llvm::GlobalValue::ExternalLinkage, "malloc", &getModule());
+  }
+  auto *NodeSize = llvm::ConstantInt::get(
+      Int64Ty, getDataLayout().getTypeAllocSize(NodeTy).getFixedValue());
+  llvm::Value *MallocArgs[] = {NodeSize};
+  auto *NewNode = llvm::CallInst::Create(
+      MallocFn->getFunctionType(), MallocFn, MallocArgs, "pp.new.node",
+      Allocate);
+  auto *NoMemory = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      NewNode, Null, "pp.no.memory", Allocate);
+  llvm::BranchInst::Create(AllocFailure, Insert, NoMemory, Allocate);
+
+  auto *NextField = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, NewNode,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 0)},
+      "pp.next.field", Insert);
+  new llvm::StoreInst(Current, NextField, Insert);
+  auto *CreateField = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, NewNode,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 1)},
+      "pp.create.field", Insert);
+  new llvm::StoreInst(RegisterFn->getArg(0), CreateField, Insert);
+  auto *NewTagField = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, NewNode,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 2)},
+      "pp.tag.field", Insert);
+  new llvm::StoreInst(RegisterFn->getArg(1), NewTagField, Insert);
+  new llvm::StoreInst(NewNode, Slot, Insert);
+  llvm::BranchInst::Create(ReturnBB, Insert);
+
+  llvm::ReturnInst::Create(getLLVMContext(), ReturnBB);
+  PPExtEmitFatal(AllocFailure,
+                 ("PPC cross-DSO specialization registry allocation failed for " +
+                  GenName)
+                     .str());
+  return RegisterFn;
+}
+
+void CodeGenModule::PPExtEmitSpecRegistrationCtor(StringRef GenName,
+                                                  StringRef StructName,
+                                                  llvm::Function *CreateSpec,
+                                                  uint64_t Tag) {
+  auto *RegisterFn = PPExtGetOrCreateSpecRegisterFn(GenName);
+  std::string CtorName = ManglePPSpecRegistrationCtor(StructName);
+  if (getModule().getFunction(CtorName))
+    return;
+  auto *Ctor = llvm::Function::Create(
+      llvm::FunctionType::get(VoidTy, /*isVarArg=*/false),
+      llvm::GlobalValue::InternalLinkage, CtorName, &getModule());
+  auto *BB = llvm::BasicBlock::Create(getLLVMContext(), "entry", Ctor);
+  auto *TagValue = llvm::ConstantInt::get(Int64Ty, Tag);
+  llvm::Value *Args[] = {CreateSpec, TagValue};
+  llvm::CallInst::Create(RegisterFn->getFunctionType(), RegisterFn, Args, "",
+                         BB);
+  llvm::ReturnInst::Create(getLLVMContext(), BB);
+  addUsedGlobal(Ctor);
+  addUsedGlobal(CreateSpec);
+  AddGlobalCtor(Ctor, 65535);
+}
+
+void CodeGenModule::PPExtEmitGetSpecSizePIC(llvm::Function *F,
+                                            StringRef GenName) {
+  auto *Head = PPExtGetOrCreateSpecRegistryHead(GenName);
+  auto *NodeTy = PPExtGetSpecRegistryNodeType(GenName);
+  auto *Entry = llvm::BasicBlock::Create(getLLVMContext(), "entry", F);
+  auto *Loop =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.loop", F);
+  auto *Body =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.body", F);
+  auto *Done =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.done", F);
+
+  auto *Null = llvm::ConstantPointerNull::get(
+      llvm::cast<llvm::PointerType>(VoidPtrTy));
+  auto *HeadValue = new llvm::LoadInst(VoidPtrTy, Head, "pp.spec.head", Entry);
+  llvm::BranchInst::Create(Loop, Entry);
+
+  auto *Current = llvm::PHINode::Create(VoidPtrTy, 2, "pp.spec.cur", Loop);
+  Current->addIncoming(HeadValue, Entry);
+  auto *Count = llvm::PHINode::Create(Int64Ty, 2, "pp.spec.count", Loop);
+  Count->addIncoming(llvm::ConstantInt::get(Int64Ty, 0), Entry);
+  auto *AtEnd = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      Current, Null, "pp.spec.end", Loop);
+  llvm::BranchInst::Create(Done, Body, AtEnd, Loop);
+
+  auto *NextPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 0)},
+      "pp.spec.next.ptr", Body);
+  auto *Next = new llvm::LoadInst(VoidPtrTy, NextPtr, "pp.spec.next", Body);
+  auto *NextCount = llvm::BinaryOperator::CreateAdd(
+      Count, llvm::ConstantInt::get(Int64Ty, 1), "pp.spec.count.next", Body);
+  Current->addIncoming(Next, Body);
+  Count->addIncoming(NextCount, Body);
+  llvm::BranchInst::Create(Loop, Body);
+
+  auto *Result = new llvm::TruncInst(Count, IntTy, "pp.spec.size", Done);
+  llvm::ReturnInst::Create(getLLVMContext(), Result, Done);
+}
+
+void CodeGenModule::PPExtEmitGetSpecPtrPIC(llvm::Function *F,
+                                           StringRef GenName) {
+  auto *Head = PPExtGetOrCreateSpecRegistryHead(GenName);
+  auto *NodeTy = PPExtGetSpecRegistryNodeType(GenName);
+  auto *Entry = llvm::BasicBlock::Create(getLLVMContext(), "entry", F);
+  auto *Loop =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.loop", F);
+  auto *CheckZero =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.check", F);
+  auto *Found =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.found", F);
+  auto *Advance =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.advance", F);
+  auto *NotFound =
+      llvm::BasicBlock::Create(getLLVMContext(), "pp.spec.notfound", F);
+
+  auto *Null = llvm::ConstantPointerNull::get(
+      llvm::cast<llvm::PointerType>(VoidPtrTy));
+  auto *Index = llvm::CastInst::Create(llvm::Instruction::CastOps::SExt,
+                                       F->getArg(0), Int64Ty, "pp.spec.idx",
+                                       Entry);
+  auto *HeadValue = new llvm::LoadInst(VoidPtrTy, Head, "pp.spec.head", Entry);
+  auto *Negative = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_SLT,
+      Index, llvm::ConstantInt::get(Int64Ty, 0), "pp.spec.negative", Entry);
+  llvm::BranchInst::Create(NotFound, Loop, Negative, Entry);
+
+  auto *Current = llvm::PHINode::Create(VoidPtrTy, 2, "pp.spec.cur", Loop);
+  Current->addIncoming(HeadValue, Entry);
+  auto *Remaining = llvm::PHINode::Create(Int64Ty, 2, "pp.spec.rem", Loop);
+  Remaining->addIncoming(Index, Entry);
+  auto *AtEnd = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      Current, Null, "pp.spec.end", Loop);
+  llvm::BranchInst::Create(NotFound, CheckZero, AtEnd, Loop);
+
+  auto *IsZero = llvm::CmpInst::Create(
+      llvm::Instruction::OtherOps::ICmp, llvm::CmpInst::Predicate::ICMP_EQ,
+      Remaining, llvm::ConstantInt::get(Int64Ty, 0), "pp.spec.iszero",
+      CheckZero);
+  llvm::BranchInst::Create(Found, Advance, IsZero, CheckZero);
+
+  auto *CreatePtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 1)},
+      "pp.spec.create.ptr", Found);
+  auto *CreateFn = new llvm::LoadInst(VoidPtrTy, CreatePtr, "pp.spec.create",
+                                      Found);
+  auto *Created = llvm::CallInst::Create(
+      llvm::FunctionType::get(Int8PtrTy, false), CreateFn, {},
+      "pp.spec.instance", Found);
+  llvm::ReturnInst::Create(getLLVMContext(), Created, Found);
+
+  auto *NextPtr = llvm::GetElementPtrInst::CreateInBounds(
+      NodeTy, Current,
+      {llvm::ConstantInt::get(Int32Ty, 0), llvm::ConstantInt::get(Int32Ty, 0)},
+      "pp.spec.next.ptr", Advance);
+  auto *Next = new llvm::LoadInst(VoidPtrTy, NextPtr, "pp.spec.next", Advance);
+  auto *NextRemaining = llvm::BinaryOperator::CreateSub(
+      Remaining, llvm::ConstantInt::get(Int64Ty, 1), "pp.spec.rem.next",
+      Advance);
+  Current->addIncoming(Next, Advance);
+  Remaining->addIncoming(NextRemaining, Advance);
+  llvm::BranchInst::Create(Loop, Advance);
+
+  llvm::ReturnInst::Create(getLLVMContext(), Null, NotFound);
 }
 
 // Stable specialization identity for independently linked ELF DSOs.
@@ -7307,6 +7604,10 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
 #endif
 
       if (Kind == PPSpecFuncKind::GetSpecPtr) {
+        if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+          PPExtEmitGetSpecPtrPIC(FSpec, TypeNameExtracted);
+          continue;
+        }
         // Call create_spec from record N of pp_specs_<Gen>
         auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
         auto *specsStart = getModule().getOrInsertGlobal(
@@ -7333,6 +7634,10 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
       }
 
       if (Kind == PPSpecFuncKind::GetSpecSize) {
+        if (getCodeGenOpts().RelocationModel == llvm::Reloc::PIC_) {
+          PPExtEmitGetSpecSizePIC(FSpec, TypeNameExtracted);
+          continue;
+        }
         auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", FSpec);
         auto *count = PPExtGetSpecsCount(bb, TypeNameExtracted);
         auto *result = new llvm::TruncInst(count, IntTy, "", bb);
