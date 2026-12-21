@@ -16,6 +16,7 @@
 #define LLVM_CLANG_BASIC_PPIDENTIFIER_H
 
 #include <charconv>
+#include <cstdint>
 #include <optional>
 #include <sstream>
 
@@ -241,15 +242,19 @@ inline std::string ManglePPTagValue(StringRef StructName) {
   return (Twine(kPPTagValuePrefix) + StructName).str();
 }
 
+/// Version of the cross-DSO metadata/registry ABI emitted and validated by
+/// generated registration code. Symbol names carry the same version suffix.
+inline constexpr uint32_t kPPMetadataABIVersion = 2;
+
 /// Per-owner handler registry symbols used by the startup-loaded DSO ABI.
 inline std::string ManglePPRegistryNode(StringRef MMName) {
-  return (Twine("pp.registry.node.v1.") + MMName).str();
+  return (Twine("pp.registry.node.v2.") + MMName).str();
 }
 inline std::string ManglePPRegistryHead(StringRef MMName) {
-  return (Twine("__pp_registry_head_v1_") + MMName).str();
+  return (Twine("__pp_registry_head_v2_") + MMName).str();
 }
 inline std::string ManglePPRegisterHandler(StringRef MMName) {
-  return (Twine("__pp_register_handler_v1_") + MMName).str();
+  return (Twine("__pp_register_handler_v2_") + MMName).str();
 }
 inline std::string ManglePPHandlerCtor(StringRef HandlerName) {
   return (Twine("__pp_register_ctor_") + HandlerName).str();
@@ -258,13 +263,16 @@ inline std::string ManglePPHandlerCtor(StringRef HandlerName) {
 /// Per-generalization specialization enumeration registry symbols used by the
 /// startup-loaded cross-DSO ABI.
 inline std::string ManglePPSpecRegistryNode(StringRef GenName) {
-  return (Twine("pp.spec.registry.node.v1.") + GenName).str();
+  return (Twine("pp.spec.registry.node.v2.") + GenName).str();
+}
+inline std::string ManglePPSpecRegistryHeadType(StringRef GenName) {
+  return (Twine("pp.spec.registry.head.v2.") + GenName).str();
 }
 inline std::string ManglePPSpecRegistryHead(StringRef GenName) {
-  return (Twine("__pp_spec_registry_head_v1_") + GenName).str();
+  return (Twine("__pp_spec_registry_head_v2_") + GenName).str();
 }
 inline std::string ManglePPRegisterSpec(StringRef GenName) {
-  return (Twine("__pp_register_spec_v1_") + GenName).str();
+  return (Twine("__pp_register_spec_v2_") + GenName).str();
 }
 inline std::string ManglePPSpecRegistrationCtor(StringRef StructName) {
   return (Twine("__pp_register_spec_ctor_") + StructName).str();
