@@ -63,6 +63,7 @@ def main():
         "pp-cross-dso-visibility.c",
         "pp-cross-dso-duplicate.c",
         "pp-cross-dso-mm.c",
+        "pp-cross-dso-transitive.c",
         "pp-cross-dso-specs.c",
         "pp-tagged-generalization.c",
         "pp-tagged-create_spec.c",
