@@ -60,6 +60,7 @@ def main():
         "pp-array-tags.c",
         "pp-linked.c",
         "pp-cross-dso-baseline.c",
+        "pp-cross-dso-i386.c",
         "pp-cross-dso-visibility.c",
         "pp-cross-dso-duplicate.c",
         "pp-cross-dso-mm.c",
