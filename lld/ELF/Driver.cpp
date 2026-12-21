@@ -31,6 +31,7 @@
 #include "LinkerScript.h"
 #include "MarkLive.h"
 #include "OutputSections.h"
+#include "PPTable.h"
 #include "ScriptParser.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
@@ -1955,6 +1956,17 @@ static void readConfigs(Ctx &ctx, opt::InputArgList &args) {
   // like semantics.
   ctx.arg.symbolic =
       ctx.arg.bsymbolic == BsymbolicKind::All || args.hasArg(OPT_dynamic_list);
+
+  // PPC cross-DSO specialization registries are process-wide state. Registry
+  // head symbols must stay preemptible even when symbolic-binding options bind
+  // other definitions locally, so every DSO still contributes to the same
+  // shared registry.
+  if (ctx.arg.shared &&
+      (ctx.arg.symbolic || ctx.arg.bsymbolic != BsymbolicKind::None))
+    ctx.arg.dynamicList.push_back({kPPSpecRegistryHeadGlob,
+                                   /*isExternCpp=*/false,
+                                   /*hasWildcard=*/true});
+
   for (auto *arg :
        args.filtered(OPT_dynamic_list, OPT_export_dynamic_symbol_list))
     if (std::optional<MemoryBufferRef> buffer = readFile(ctx, arg->getValue()))

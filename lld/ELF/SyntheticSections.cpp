@@ -1403,8 +1403,18 @@ DynamicSection<ELFT>::computeContents() {
   // Set DT_FLAGS and DT_FLAGS_1.
   uint32_t dtFlags = 0;
   uint32_t dtFlags1 = 0;
-  if (ctx.arg.bsymbolic == BsymbolicKind::All)
-    dtFlags |= DF_SYMBOLIC;
+  if (ctx.arg.bsymbolic == BsymbolicKind::All) {
+    // PPC cross-DSO specialization registries rely on normal preemption even
+    // in -Bsymbolic DSOs. DF_SYMBOLIC makes the dynamic loader search the DSO
+    // before the executable for every symbol, defeating the registry head
+    // exemption from symbolic binding.
+    bool HasPPSpecRegistry =
+        llvm::any_of(ctx.symtab->getSymbols(), [](Symbol *sym) {
+          return sym->getName().starts_with(kPPSpecRegistryHeadPrefix);
+        });
+    if (!HasPPSpecRegistry)
+      dtFlags |= DF_SYMBOLIC;
+  }
   if (ctx.arg.zGlobal)
     dtFlags1 |= DF_1_GLOBAL;
   if (ctx.arg.zInitfirst)
