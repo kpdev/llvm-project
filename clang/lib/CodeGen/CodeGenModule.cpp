@@ -6633,17 +6633,17 @@ llvm::StructType *CodeGenModule::PPExtEmitHandlerRegistry(
   assert(RegisterFn->getFunctionType() == RegisterTy &&
          "PPC registration function type mismatch");
   RegisterFn->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
-  // A hidden or internal default method must not accidentally become an
-  // extensible cross-DSO API. Keep the registry symbol within the same
-  // visibility boundary as its owner. Non-default visibility requires the
-  // symbol to be dso_local as well.
-  bool ExportedRegistry =
-      !OwnerMethod->hasLocalLinkage() &&
-      OwnerMethod->getVisibility() == llvm::GlobalValue::DefaultVisibility;
-  RegisterFn->setVisibility(ExportedRegistry
-                                ? llvm::GlobalValue::DefaultVisibility
-                                : llvm::GlobalValue::HiddenVisibility);
-  RegisterFn->setDSOLocal(!ExportedRegistry);
+  // Keep the registry symbol within the owner method's ELF visibility
+  // boundary. Local-linkage owners get a hidden registry; protected owners
+  // keep protected visibility (exported but non-preemptible); hidden owners
+  // stay hidden. Non-default visibility requires dso_local as well.
+  auto RegistryVisibility =
+      OwnerMethod->hasLocalLinkage()
+          ? llvm::GlobalValue::HiddenVisibility
+          : OwnerMethod->getVisibility();
+  RegisterFn->setVisibility(RegistryVisibility);
+  RegisterFn->setDSOLocal(RegistryVisibility !=
+                          llvm::GlobalValue::DefaultVisibility);
   RegisterFn->setComdat(getModule().getOrInsertComdat(RegisterName));
   addUsedGlobal(RegisterFn);
 

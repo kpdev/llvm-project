@@ -67,14 +67,14 @@ In PIC code, a specialization may be contributed by the executable or any startu
 - Registry nodes are `{ next, create_spec, i64 tag }`. Registration inserts nodes in ascending stable-tag order (the base generalization tag 0 first) and ignores duplicate tags, so enumeration is deduplicated and independent of DSO load order. The current comparator is deliberately simple and linear.
 - `get_spec_size(Generalization)` and `get_spec_ptr(Generalization, index)` traverse this sorted registry in PIC mode. Negative or out-of-range indices return null. Non-PIC code retains the link-local `pp_specs_*` section behavior.
 
-This sharing mechanism relies on normal ELF default-visibility symbol preemption. Link options such as `-Bsymbolic` that bind symbols locally within a DSO can break the single-registry property and require dedicated handling/tests before being supported.
+This sharing mechanism relies on normal ELF default-visibility symbol preemption. Link options such as `-Bsymbolic` that bind symbols locally within a DSO break the single-registry property for specialization enumeration; `-Bsymbolic` is therefore not supported when process-wide `get_spec_size`/`get_spec_ptr` enumeration is required (handler dispatch and registration still work). Dedicated handling is needed before supporting that combination.
 
 ## 6. Current compatibility boundaries
 
 The implementation is a startup-loaded PIC prototype. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch and enumeration paths work:
 
 - Comprehensive generalization layout fingerprints, canonical type/method identities, and complete method call-signature validation are not yet implemented.
-- Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden visibility, and specialization enumeration. `-Bsymbolic`, protected visibility, broader dependency-order permutations, ABI-mismatch, and hash-collision diagnostics still need coverage.
+- Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden and protected visibility, protected-owner extension, executable handler interposition, `-Bsymbolic` handler binding, and specialization enumeration. Broader dependency-order permutations, ABI-mismatch, and hash-collision diagnostics still need coverage.
 - Duplicate/conflicting symbol interposition combinations and version mismatch validation remain incomplete.
 - Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
 - The fixed-width tag field is LP64 `long` in this prototype; LLP64/32-bit targets are not yet supported.
@@ -97,10 +97,10 @@ The current prototype includes:
 4. A placeholder descriptor for specialized-only DSO links.
 5. Diagnostics on `stderr` for duplicate handler registration before aborting.
 6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
-7. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden owner visibility, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
+7. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden and protected owner visibility, protected-owner cross-DSO registration, executable handler interposition, `-Bsymbolic` handler binding, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
 
 Before calling cross-DSO support complete, the project still needs:
 
 1. A versioned metadata ABI with canonical type and method identities, layout/signature fingerprints, and collision diagnostics.
-2. `-Bsymbolic`, protected-visibility, ABI-mismatch, interposition, and broader multi-DSO dependency-order permutation tests.
+2. ABI-mismatch/interposition hardening, broader multi-DSO dependency-order permutation tests, and any support design for `-Bsymbolic` + process-wide specialization enumeration.
 3. Successful complete PPC CodeGen and LLD CI runs on the final implementation.
