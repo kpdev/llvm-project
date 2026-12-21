@@ -914,7 +914,7 @@ Sema::NameClassification Sema::ClassifyName(Scope *S, CXXScopeSpec &SS,
       ResTy = Context.IntTy;
       break;
     case PPSpecFuncKind::SpecIndexCmp:
-      ResTy = Context.LongTy;
+      ResTy = Context.LongLongTy;
       ArrTysVec.push_back(Context.VoidPtrTy);
       ArrTysVec.push_back(Context.VoidPtrTy);
       break;

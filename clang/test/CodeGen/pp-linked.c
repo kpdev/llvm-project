@@ -81,7 +81,7 @@ int main()
 {
     struct Simple.Decorator.Simple.Circle sd;
     // CHECK-RT: [1 1 2]
-    printf("[%d %d %d]\n",
+    printf("[%lld %lld %lld]\n",
         sd.__pp_specialization_type,
         sd.@.__pp_specialization_type,
         sd.@.@.__pp_specialization_type

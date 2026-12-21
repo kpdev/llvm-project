@@ -11,7 +11,7 @@ int ext_spec_size(void) {
   return get_spec_size(Figure);
 }
 
-long ext_spec_tag(int index) {
+long long ext_spec_tag(int index) {
   struct Figure *spec = get_spec_ptr(Figure, index);
   return spec ? spec->__pp_specialization_type : -1;
 }

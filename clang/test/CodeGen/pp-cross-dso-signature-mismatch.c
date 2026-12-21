@@ -5,7 +5,7 @@
 // RUN: not --crash %t.dir/app 2>&1 | FileCheck %s
 
 // The contributor specializes the same multimethod name/arity but with an
-// incompatible non-dispatch parameter type (long instead of int). Startup
+// incompatible non-dispatch parameter type (long long instead of int). Startup
 // registration must diagnose the method signature mismatch.
 
 // CHECK: PPC cross-DSO method signature mismatch for __pp_mm_1_VisitFigure

@@ -16,7 +16,7 @@ void PPGlobalProbe<struct Figure* f>() {
 }
 
 void PPGlobalProbe<struct Figure.Circle *p>() {
-  printf("PIE global tag: %ld\n",
+  printf("PIE global tag: %lld\n",
          p->__pp_specialization_type);
 }
 

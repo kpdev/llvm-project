@@ -13,7 +13,7 @@ int main() {
 
     struct Figure.decor.Figure* f = create_spec(Figure.decor.Figure);
     // CHECK-RT: Tags: 2 1
-    printf("Tags: %ld %ld\n",
+    printf("Tags: %lld %lld\n",
             f->__pp_specialization_type,
             f->@.__pp_specialization_type);
 }

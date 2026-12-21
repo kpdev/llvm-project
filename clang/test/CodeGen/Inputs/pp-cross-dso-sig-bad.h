@@ -6,4 +6,4 @@
 struct Circle { int r; };
 struct Figure { int color; } < struct Circle; >;
 
-void VisitFigure<struct Figure *f>(long x);
+void VisitFigure<struct Figure *f>(long long x);
