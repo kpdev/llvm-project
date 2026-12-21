@@ -1,10 +1,10 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28 and PR #29, extended with versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints; not yet a complete or stable ABI.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27, PR #28, PR #29 and PR #30, covering versioned v2 cross-DSO metadata, canonical identities and layout/signature fingerprints; not yet a complete or stable ABI.
 
 **Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.
 
-**Baseline:** `pp-extension-v21.1.8` after PR #29.
+**Baseline:** `pp-extension-v21.1.8` after PR #30.
 
 ## 1. Supported lifecycle and scope
 
