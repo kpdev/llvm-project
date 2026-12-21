@@ -71,6 +71,8 @@ def main():
         "pp-cross-dso-signature-mismatch.c",
         "pp-cross-dso-version-mismatch.c",
         "pp-cross-dso-abi-ir.c",
+        "pp-cross-dso-canonical-names.c",
+        "pp-cross-dso-identity-collision.c",
         "pp-cross-dso-portability.c",
         "pp-cross-dso-specs.c",
         "pp-tagged-generalization.c",
