@@ -255,6 +255,21 @@ inline std::string ManglePPHandlerCtor(StringRef HandlerName) {
   return (Twine("__pp_register_ctor_") + HandlerName).str();
 }
 
+/// Per-generalization specialization enumeration registry symbols used by the
+/// startup-loaded cross-DSO ABI.
+inline std::string ManglePPSpecRegistryNode(StringRef GenName) {
+  return (Twine("pp.spec.registry.node.v1.") + GenName).str();
+}
+inline std::string ManglePPSpecRegistryHead(StringRef GenName) {
+  return (Twine("__pp_spec_registry_head_v1_") + GenName).str();
+}
+inline std::string ManglePPRegisterSpec(StringRef GenName) {
+  return (Twine("__pp_register_spec_v1_") + GenName).str();
+}
+inline std::string ManglePPSpecRegistrationCtor(StringRef StructName) {
+  return (Twine("__pp_register_spec_ctor_") + StructName).str();
+}
+
 inline std::string ManglePPDefaultHandler(StringRef FnName) {
   return (Twine(kPPDefaultPrefix) + FnName).str();
 }
