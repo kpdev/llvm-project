@@ -83,4 +83,4 @@ jobs:
         run: build/bin/llvm-lit -v clang/test/Sema/pp-ext-pointer-compat.c
 
       - name: Run LLD PPC metadata and runtime tests
-        run: build/bin/llvm-lit -v lld/test/ELF/pp-table-invalid-desc.s lld/test/ELF/pp-table-invalid-impl.s lld/test/ELF/pp-table-invalid-specs.s lld/test/ELF/pp-table-marker-end.s lld/test/ELF/pp-table-ifunc.s lld/test/ELF/pp-table-i386.s lld/test/ELF/pp-table-symbol-interposition.s lld/test/ELF/pp-table-runtime-interposition.s lld/test/ELF/pp-table-runtime-interposition-i386.s
+        run: build/bin/llvm-lit -v lld/test/ELF/pp-table-invalid-desc.s lld/test/ELF/pp-table-invalid-impl.s lld/test/ELF/pp-table-invalid-specs.s lld/test/ELF/pp-table-marker-end.s lld/test/ELF/pp-table-ifunc.s lld/test/ELF/pp-table-i386.s lld/test/ELF/pp-table-symbol-interposition.s lld/test/ELF/pp-table-runtime-interposition.s lld/test/ELF/pp-table-runtime-interposition-i386.s lld/test/ELF/pp-bsymbolic-registry.s

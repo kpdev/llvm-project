@@ -12,6 +12,12 @@ namespace lld::elf {
 
 struct Ctx;
 
+// Must stay in sync with clang::ManglePPSpecRegistryHead in PPIdentifier.h.
+inline constexpr llvm::StringLiteral kPPSpecRegistryHeadPrefix =
+    "__pp_spec_registry_head_v2_";
+inline constexpr llvm::StringLiteral kPPSpecRegistryHeadGlob =
+    "__pp_spec_registry_head_v2_*";
+
 struct PPSpecNames {
   const InputSectionBase *section;
   std::vector<StringRef> names;
