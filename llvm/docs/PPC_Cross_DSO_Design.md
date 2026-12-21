@@ -1,10 +1,10 @@
 # PPC Cross-DSO Support for Startup-Loaded Shared Libraries
 
-**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24 and PR #26, extended with cross-DSO specialization enumeration; not yet a complete or stable ABI.
+**Status:** implementation prototype on `pp-extension-v21.1.8` after PR #24, PR #26, PR #27 and PR #28, covering startup-loaded cross-DSO dispatch and specialization enumeration; not yet a complete or stable ABI.
 
 **Target platform:** x86-64 ELF, with PIC shared libraries and a PIE/PIC executable.
 
-**Baseline:** `pp-extension-v21.1.8` after PR #24 and PR #26.
+**Baseline:** `pp-extension-v21.1.8` after PR #28.
 
 ## 1. Supported lifecycle and scope
 
@@ -74,7 +74,7 @@ This sharing mechanism relies on normal ELF default-visibility symbol preemption
 The implementation is a startup-loaded PIC prototype. The following areas remain incomplete and must not be inferred as supported merely because the two-DSO dispatch and enumeration paths work:
 
 - Comprehensive generalization layout fingerprints, canonical type/method identities, and complete method call-signature validation are not yet implemented.
-- Cross-DSO tests currently cover two/three contributors, multi-axis dispatch, duplicate registration, hidden visibility, and opposite link orders. Transitive-dependency permutations, `-Bsymbolic`, protected visibility, ABI-mismatch, and hash-collision diagnostics still need coverage.
+- Cross-DSO tests currently cover two- and three-DSO dispatch, direct and transitive dependencies, opposite link orders, multi-axis dispatch, duplicate registration, hidden visibility, and specialization enumeration. `-Bsymbolic`, protected visibility, broader dependency-order permutations, ABI-mismatch, and hash-collision diagnostics still need coverage.
 - Duplicate/conflicting symbol interposition combinations and version mismatch validation remain incomplete.
 - Both handler lookup and specialization enumeration use linked lists. A sparse hash-based index or frozen immutable dispatch structures may be appropriate after semantics are fixed.
 - The fixed-width tag field is LP64 `long` in this prototype; LLP64/32-bit targets are not yet supported.
@@ -97,10 +97,10 @@ The current prototype includes:
 4. A placeholder descriptor for specialized-only DSO links.
 5. Diagnostics on `stderr` for duplicate handler registration before aborting.
 6. Cross-DSO specialization enumeration through a preemptible per-generalization registry, with deduplication and deterministic sorted indexing.
-7. Regression tests for two-DSO dispatch, user-defined constructor rejection, hidden owner visibility, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
+7. Regression tests for two-DSO dispatch, three-DSO direct and transitive-dependency arrangements with link-order permutations, user-defined constructor rejection, hidden owner visibility, duplicate registration, multi-axis dispatch with opposite link orders, and cross-DSO `get_spec_size`/`get_spec_ptr` union enumeration.
 
 Before calling cross-DSO support complete, the project still needs:
 
 1. A versioned metadata ABI with canonical type and method identities, layout/signature fingerprints, and collision diagnostics.
-2. Three-DSO and transitive-dependency load-order permutation tests, plus `-Bsymbolic`, protected-visibility, ABI-mismatch, and interposition tests.
+2. `-Bsymbolic`, protected-visibility, ABI-mismatch, interposition, and broader multi-DSO dependency-order permutation tests.
 3. Successful complete PPC CodeGen and LLD CI runs on the final implementation.
