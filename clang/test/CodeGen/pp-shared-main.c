@@ -21,7 +21,7 @@ int main(void) {
     printf("[Lib] S1 tag: %d\n", mylib_s1_tag());
     printf("[Lib] S2 tag: %d\n", mylib_s2_tag());
     struct Figure.S3 s3;
-    printf("[Main] S3 tag: %ld\n", s3.__pp_specialization_type);
+    printf("[Main] S3 tag: %lld\n", s3.__pp_specialization_type);
     printf("[Lib] specialization count: %d\n", mylib_spec_count());
     printf("[Main] specialization count: %d\n", get_spec_size(Figure));
     return 0;

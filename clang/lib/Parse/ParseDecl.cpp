@@ -5031,24 +5031,23 @@ Parser::TryParsePPExt(Decl *TagDecl, SmallVector<Decl *, 32> &FieldDecls) {
 
   ParsedAttributes FieldAttrs(AttrFactory);
   // Cross-DSO specialization identities are stable 64-bit values, not
-  // per-link dense integers. The first implementation targets x86-64 ELF LP64.
+  // per-link dense integers. Use a fixed 64-bit C type (long long) so the
+  // object layout is identical on LP64 and LLP64 targets.
   FieldGenerator(kPPSpecTypeFieldName, DeclSpec::TST_int, TagDecl,
                  nullptr, FieldDecls, FieldAttrs, false,
-                 TypeSpecifierWidth::Long);
+                 TypeSpecifierWidth::LongLong);
 
   return Result;
 }
 
-void Parser::PPExtAddAlign8Attr(ParsedAttributes &Attrs) {
+void Parser::PPExtAddTagAlignAttr(ParsedAttributes &Attrs) {
   auto *II = &PP.getIdentifierTable().get("aligned");
   ArgsVector ArgExprs;
-  StringRef TokSpelling = "8";
-  clang::NumericLiteralParser Literal(TokSpelling, Tok.getLocation(),
-                                      PP.getSourceManager(), PP.getLangOpts(),
-                                      PP.getTargetInfo(), PP.getDiagnostics());
-  llvm::APInt PriorityValue(64, 0);
-  Literal.GetIntegerValue(PriorityValue);
-  PriorityValue = PriorityValue.trunc(32);
+  // Keep the generalization's alignment consistent with the target ABI
+  // alignment of the injected 64-bit tag field rather than hard-coding 8.
+  llvm::APInt PriorityValue(
+      32, Actions.Context.getTypeAlignInChars(Actions.Context.LongLongTy)
+              .getQuantity());
   QualType Ty = Actions.Context.IntTy;
   auto *Expr = IntegerLiteral::Create(Actions.Context, PriorityValue, Ty,
                                       SourceLocation());
@@ -5462,7 +5461,7 @@ void Parser::ParseStructUnionBody(SourceLocation RecordLoc,
 
   std::optional<SpecsVec> PPExtSpecs = TryParsePPExt(TagDecl, FieldDecls);
   if (PPExtSpecs) {
-    PPExtAddAlign8Attr(attrs);
+    PPExtAddTagAlignAttr(attrs);
   }
 
   Actions.ActOnFields(getCurScope(), RecordLoc, TagDecl, FieldDecls,

@@ -1593,7 +1593,7 @@ private:
   void ParsePPExtPlusEntry(IdentifierInfo* Name, ParsedAttributes& Attrs,
                            SourceLocation &CurLoc, bool IsNewSynax);
 
-  void PPExtAddAlign8Attr(ParsedAttributes &Attrs);
+  void PPExtAddTagAlignAttr(ParsedAttributes &Attrs);
 
   void FieldGenerator(
       StringRef FieldName, DeclSpec::TST FieldType, Decl *TagDecl,
