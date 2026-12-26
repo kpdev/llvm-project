@@ -1047,6 +1047,9 @@ tryEmitGlobalCompoundLiteral(ConstantEmitter &emitter,
       CGM.getContext().getTargetAddressSpace(addressSpace));
   emitter.finalize(GV);
   GV->setAlignment(Align.getAsAlign());
+  // A file-scope PPC compound literal is a global; bake its declared tags
+  // into the static initializer, like any other PPC global.
+  CGM.PPExtInitGlobVar(GV, E->getType());
   CGM.setAddrOfConstantCompoundLiteral(E, GV);
   return ConstantAddress(GV, GV->getValueType(), Align);
 }

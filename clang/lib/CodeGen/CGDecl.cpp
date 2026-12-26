@@ -285,6 +285,7 @@ llvm::Constant *CodeGenModule::getOrCreateStaticVarDecl(
   llvm::GlobalVariable *GV = new llvm::GlobalVariable(
       getModule(), LTy, Ty.isConstant(getContext()), Linkage, Init, Name,
       nullptr, llvm::GlobalVariable::NotThreadLocal, TargetAS);
+  PPExtInitGlobVar(GV, Ty);
   GV->setAlignment(getContext().getDeclAlign(&D).getAsAlign());
 
   if (supportsCOMDAT() && GV->isWeakForLinker())
@@ -364,6 +365,13 @@ CodeGenFunction::AddInitializerToStaticVarDecl(const VarDecl &D,
       // be constant.
       GV->setConstant(false);
 
+      // PP-EXT FIXME: a PPC static local with a non-constant initializer
+      // (C++ only; C static initializers are always constant) gets its tags
+      // baked into the null initializer queued by getOrCreateStaticVarDecl,
+      // but the guarded init below then overwrites them. Tag stores for
+      // aggregate-list initializers should be emitted inside the guarded init
+      // block, right after the initializer stores. Copies of existing PPC
+      // objects already carry their runtime tag and need no stores.
       EmitCXXGuardedInit(D, GV, /*PerformInit*/true);
     }
     return GV;
@@ -1343,6 +1351,15 @@ static llvm::Constant *replaceUndef(CodeGenModule &CGM, IsPattern isPattern,
 void CodeGenFunction::EmitAutoVarDecl(const VarDecl &D) {
   AutoVarEmission emission = EmitAutoVarAlloca(D);
   EmitAutoVarInit(emission);
+
+  // Emit PPC tags each time the declaration executes, after lifetime.start
+  // and any aggregate stores or memset that would overwrite them.
+  if (!emission.wasEmittedAsGlobal() && HaveInsertPoint() &&
+      CGM.PPExtNeedsTypeTags(D.getType()))
+    CGM.PPExtInitTypeTagsForAggregate(
+        D.getType(), emission.getObjectAddress(*this).emitRawPointer(*this),
+        Builder.GetInsertPoint(), D.getInit());
+
   EmitAutoVarCleanups(emission);
 }
 

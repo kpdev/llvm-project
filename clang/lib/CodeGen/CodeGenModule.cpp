@@ -34,6 +34,7 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclObjC.h"
 #include "clang/AST/DeclTemplate.h"
+#include "clang/AST/Expr.h"
 #include "clang/AST/Mangle.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 #include "clang/AST/StmtVisitor.h"
@@ -58,7 +59,6 @@
 #include "llvm/IR/CallingConv.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/GlobalValue.h"
-#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -5606,8 +5606,6 @@ CodeGenModule::GetOrCreateLLVMGlobal(StringRef MangledName, llvm::Type *Ty,
         llvm::PointerType::get(getLLVMContext(), TargetAS));
   }
 
-  PPExtInitGlobVar(GV);
-
   return GV;
 }
 
@@ -6120,6 +6118,7 @@ void CodeGenModule::EmitGlobalVarDefinition(const VarDecl *D,
     GV->setExternallyInitialized(true);
   } else {
     GV->setInitializer(Init);
+    PPExtInitGlobVar(GV, ASTTy);
   }
 
   if (LangOpts.HLSL)
@@ -6991,64 +6990,16 @@ void CodeGenModule::PPExtInitGenOrSpec(llvm::InsertPosition IPoint,
   new llvm::StoreInst(InitVal, SpecTypeField, IPoint);
 }
 
-void CodeGenModule::PPExtInitStackAllocatedVars(llvm::Function *F) {
-  for (auto &Inst : instructions(F)) {
-    auto *AInst = dyn_cast<llvm::AllocaInst>(&Inst);
-    if (!AInst)
-      continue;
-
-    // Fixed-size arrays are represented by nested LLVM array types. Find the
-    // record type at the leaf before deciding whether this alloca needs PPC
-    // tag initialization.
-    llvm::Type *LeafTy = AInst->getAllocatedType();
-    while (auto *ArrayTy = dyn_cast<llvm::ArrayType>(LeafTy))
-      LeafTy = ArrayTy->getElementType();
-
-    auto *AStructTy = dyn_cast<llvm::StructType>(LeafTy);
-    if (!AStructTy || !AStructTy->hasName())
-      continue;
-
-    StringRef Name = AStructTy->getName().split(".").second;
-    auto *Ty = PPExtGetTypeByName(Name);
-    if (!Ty)
-      continue;
-
-    auto *RecordTy = Ty->getAsRecordDecl();
-    if (!RecordTy)
-      continue;
-    if (PPExtGetStructType(RecordTy) == PPStructType::Default)
-      continue;
-
-    PPExtInitTypeTagsForAggregate(AInst->getAllocatedType(), AInst,
-                                  ++Inst.getIterator());
-  }
+bool CodeGenModule::PPExtNeedsTypeTags(QualType Ty) const {
+  while (const auto *Array = Context.getAsConstantArrayType(Ty))
+    Ty = Array->getElementType();
+  const auto *RD = Ty->getAsRecordDecl();
+  return RD && PPExtGetStructType(RD) != PPStructType::Default;
 }
 
-void CodeGenModule::PPExtInitGlobVar(llvm::GlobalVariable *GV) {
-  llvm::Type *LeafTy = GV->getValueType();
-  while (auto *ArrayTy = dyn_cast<llvm::ArrayType>(LeafTy))
-    LeafTy = ArrayTy->getElementType();
-
-  auto *STy = dyn_cast<llvm::StructType>(LeafTy);
-  if (!STy || STy->isLiteral())
-    return;
-
-  auto STyName = STy->getName();
-  StringRef Name = STyName.split(".").second;
-  auto *Ty = PPExtGetTypeByName(Name);
-  if (!Ty) {
-    // Anonimous type
-    return;
-  }
-  auto *RecordTy = Ty->getAsRecordDecl();
-  assert(RecordTy);
-  auto RDType = PPExtGetStructType(RecordTy);
-  if (RDType == PPStructType::Default) {
-    return;
-  }
-
-  // The initializer is not set yet, tags are put there at the end of the module
-  PPGlobalTagInits.emplace_back(GV->getName().str(), Name.str());
+void CodeGenModule::PPExtInitGlobVar(llvm::GlobalVariable *GV, QualType Ty) {
+  if (PPExtNeedsTypeTags(Ty))
+    PPGlobalTagInits.emplace_back(GV->getName().str(), Ty);
 }
 
 // Path of struct/array indices to the element of type Target at Offset
@@ -7133,7 +7084,7 @@ static llvm::Constant *PPExtWidenTagConstant(llvm::Constant *Ptr,
 
 void CodeGenModule::PPExtEmitGlobalTags() {
   const llvm::DataLayout &dl = getDataLayout();
-  for (const auto &[gvName, typeName] : PPGlobalTagInits) {
+  for (const auto &[gvName, DeclTy] : PPGlobalTagInits) {
     auto *gv = getModule().getNamedGlobal(gvName);
     if (!gv || !gv->hasInitializer()) {
       // Defined in another file
@@ -7145,7 +7096,7 @@ void CodeGenModule::PPExtEmitGlobalTags() {
                                       llvm::GlobalValue::InternalLinkage,
                                       ManglePPGvInit(gvName), &getModule());
     auto *bb = llvm::BasicBlock::Create(getLLVMContext(), "entry", fn);
-    PPExtInitTypeTagsForAggregate(gv->getValueType(), gv, bb);
+    PPExtInitTypeTagsForAggregate(DeclTy, gv, bb);
 
     llvm::Constant *init = gv->getInitializer();
     for (auto &inst : *bb) {
@@ -7920,8 +7871,6 @@ CodeGenModule::PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
 }
 
 void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
-  PPExtInitStackAllocatedVars(F);
-
   for (auto *FSpec : PPCreateSpecsToDefine) {
     adjustPPLinkage(FSpec);
 
@@ -8108,7 +8057,7 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
           PtrToObjForGEP = MallocRes;
         }
 
-        PPExtInitTypeTagsRecursively(TypeNameExtracted, PtrToObjForGEP, BB);
+        PPExtInitTypeTagsRecursively(Ty, PtrToObjForGEP, BB);
 
         if (Kind == PPSpecFuncKind::InitSpec) {
           llvm::ReturnInst::Create(getLLVMContext(), BB);
@@ -8169,44 +8118,66 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
   PPExtEmitDescRecord(F, DefaultHandler, Generalizations);
 }
 
+// A copied record or array already carries its runtime tag, which may differ
+// from the declared specialization. Only initialize newly constructed
+// objects. Initializer lists, implicit value initialization and compound
+// literals construct a fresh object, and a scalar expression is a value, not
+// a copy. Anything else of aggregate type (a reference to an existing record
+// or array) preserves the source's tags.
+static bool PPExtIsCopyInit(const Expr *Init) {
+  if (!Init)
+    return false;
+  Init = Init->IgnoreParenImpCasts();
+  if (isa<InitListExpr, ImplicitValueInitExpr, CompoundLiteralExpr>(Init))
+    return false;
+  return Init->getType()->isAggregateType();
+}
+
+static const Expr *PPExtGetSubobjectInit(const Expr *Init, uint64_t I) {
+  if (!Init)
+    return nullptr;
+  Init = Init->IgnoreParenImpCasts();
+  if (const auto *Literal = dyn_cast<CompoundLiteralExpr>(Init))
+    Init = Literal->getInitializer();
+  if (const auto *List = dyn_cast<InitListExpr>(Init))
+    return I < List->getNumInits() ? List->getInit(I) : List->getArrayFiller();
+  return Init;
+}
+
 void CodeGenModule::PPExtInitTypeTagsForAggregate(
-    llvm::Type *AggregateTy, llvm::Value *PtrToObj,
-    llvm::InsertPosition IPoint) {
-  if (auto *ArrayTy = dyn_cast<llvm::ArrayType>(AggregateTy)) {
-    llvm::Type *IndexTy = llvm::Type::getInt32Ty(getLLVMContext());
-    auto *Zero = llvm::ConstantInt::get(IndexTy, 0);
-    for (uint64_t I = 0; I != ArrayTy->getNumElements(); ++I) {
-      auto *Index = llvm::ConstantInt::get(IndexTy, I);
+    QualType Ty, llvm::Value *PtrToObj, llvm::InsertPosition IPoint,
+    const Expr *Init) {
+  // Pointers, scalars and VLAs have no runtime tags.
+  if (!PPExtNeedsTypeTags(Ty))
+    return;
+
+  if (const auto *Array = Context.getAsConstantArrayType(Ty)) {
+    auto *ArrayTy = getTypes().ConvertTypeForMem(Ty);
+    auto *Zero = llvm::ConstantInt::get(Int32Ty, 0);
+    uint64_t Count = Array->getSize().getZExtValue();
+    for (uint64_t I = 0; I != Count; ++I) {
+      auto *Index = llvm::ConstantInt::get(Int32Ty, I);
       llvm::Value *Indices[] = {Zero, Index};
       auto *Element = llvm::GetElementPtrInst::CreateInBounds(
           ArrayTy, PtrToObj, Indices, "pp_array_element", IPoint);
-      PPExtInitTypeTagsForAggregate(ArrayTy->getElementType(), Element,
-                                    IPoint);
+      PPExtInitTypeTagsForAggregate(Array->getElementType(), Element, IPoint,
+                                   PPExtGetSubobjectInit(Init, I));
     }
     return;
   }
 
-  auto *StructTy = dyn_cast<llvm::StructType>(AggregateTy);
-  if (!StructTy || StructTy->isLiteral() || !StructTy->hasName())
-    return;
-
-  StringRef Name = StructTy->getName().split(".").second;
-  auto *ASTTy = PPExtGetTypeByName(Name);
-  if (!ASTTy)
-    return;
-
-  auto *RecordTy = ASTTy->getAsRecordDecl();
-  if (!RecordTy || PPExtGetStructType(RecordTy) == PPStructType::Default)
-    return;
-
-  PPExtInitTypeTagsRecursively(Name, PtrToObj, IPoint);
+  PPExtInitTypeTagsRecursively(Ty.getTypePtr(), PtrToObj, IPoint, Init);
 }
 
-void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
-                                                 llvm::Value *PtrToObjForGEP,
-                                                 llvm::InsertPosition IPoint) {
-  auto *Ty = PPExtGetTypeByName(NameOfVariable);
+void CodeGenModule::PPExtInitTypeTagsRecursively(
+    const clang::Type *Ty, llvm::Value *PtrToObjForGEP,
+    llvm::InsertPosition IPoint, const Expr *Init) {
+  const auto *FirstRD = Ty->getAsRecordDecl();
+  assert(FirstRD && "PPC tag initialization requires a record type");
+  StringRef NameOfVariable = FirstRD->getName();
   do {
+    if (PPExtIsCopyInit(Init))
+      return;
     auto Qty = Ty->getCanonicalTypeInternal();
     auto *GenRecTy = getTypes().ConvertTypeForMem(Qty);
     auto *RecordTy = Ty->getAsRecordDecl();
@@ -8286,8 +8257,17 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
 
     // tag for the current struct is inited
     // next step: init tags for direct fields
+    const Expr *HeadInit = firstField->getName() == kPPHeadFieldName
+                               ? PPExtGetSubobjectInit(Init, 0)
+                               : Init;
     auto FieldsToInit = PPExtGetRDListToInit(RecordTy);
     for (auto &F : FieldsToInit) {
+      const Expr *FieldInit = PPExtGetSubobjectInit(HeadInit, F.Idx);
+      for (unsigned ArrayIdx : F.ArrayIndices)
+        FieldInit = PPExtGetSubobjectInit(FieldInit, ArrayIdx);
+      if (PPExtIsCopyInit(FieldInit))
+        continue;
+
       llvm::APInt ApintIdx(32, F.Idx);
       auto *NumberIdx = llvm::ConstantInt::get(getLLVMContext(), ApintIdx);
       // F.Idx is a field number in the head, not in the whole struct. Append
@@ -8303,6 +8283,7 @@ void CodeGenModule::PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
       PPExtInitGenOrSpec(IPoint, F.RD->getName(), fieldElem);
     }
 
+    Init = PPExtGetSubobjectInit(Init, 1);
     auto Pos = NameOfVariable.find("____");
     if (Pos != StringRef::npos) {
       NameOfVariable = NameOfVariable.substr(Pos + 2);

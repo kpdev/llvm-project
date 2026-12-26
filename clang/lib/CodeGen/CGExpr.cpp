@@ -5351,6 +5351,14 @@ LValue CodeGenFunction::EmitCompoundLiteralLValue(const CompoundLiteralExpr *E){
   EmitAnyExprToMem(InitExpr, DeclPtr, E->getType().getQualifiers(),
                    /*Init*/ true);
 
+  // A block-scope PPC compound literal is a fresh object. Emit its tags after
+  // the initializer, i.e. after lifetime.start and any zero or aggregate
+  // stores that would overwrite them. A compound literal initialized from an
+  // existing object is a copy and keeps that object's runtime tag.
+  if (CGM.PPExtNeedsTypeTags(E->getType()) && HaveInsertPoint())
+    CGM.PPExtInitTypeTagsForAggregate(E->getType(), DeclPtr.emitRawPointer(*this),
+                                      Builder.GetInsertPoint(), InitExpr);
+
   // Block-scope compound literals are destroyed at the end of the enclosing
   // scope in C.
   if (!getLangOpts().CPlusPlus)
