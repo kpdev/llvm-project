@@ -57,6 +57,7 @@ def main():
     test_files = [
         "pp-base.c",
         "pp-init.c",
+        "pp-tag-initialization.c",
         "pp-array-tags.c",
         "pp-linked.c",
         "pp-cross-dso-baseline.c",

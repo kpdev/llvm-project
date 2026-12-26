@@ -816,6 +816,15 @@ AggExprEmitter::VisitCompoundLiteralExpr(CompoundLiteralExpr *E) {
 
   CGF.EmitAggExpr(E->getInitializer(), Slot);
 
+  // PPC: a compound literal used as a value materializes a fresh object, so
+  // its tags go in after the initializer stores. A copy initializer keeps
+  // the source's runtime tag instead.
+  if (!Slot.isIgnored() && CGF.CGM.PPExtNeedsTypeTags(E->getType()) &&
+      CGF.HaveInsertPoint())
+    CGF.CGM.PPExtInitTypeTagsForAggregate(
+        E->getType(), Slot.getAddress().emitRawPointer(CGF),
+        CGF.Builder.GetInsertPoint(), E->getInitializer());
+
   if (Destruct)
     if (QualType::DestructionKind DtorKind = E->getType().isDestructedType())
       CGF.pushLifetimeExtendedDestroy(

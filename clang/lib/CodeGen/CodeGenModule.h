@@ -783,6 +783,23 @@ public:
   Address createUnnamedGlobalFrom(const VarDecl &D, llvm::Constant *Constant,
                                   CharUnits Align);
 
+  /// PPC records and fixed-size arrays of them carry runtime tags.
+  bool PPExtNeedsTypeTags(QualType Ty) const;
+
+  /// Emit runtime tag stores for a PPC record or fixed-size array of them at
+  /// PtrToObj. If Init is null, every object gets its declared tag. Otherwise
+  /// the initializer expression drives the walk: subobjects that are copies of
+  /// existing objects keep their runtime tag, freshly constructed subobjects
+  /// get the declared tag.
+  void PPExtInitTypeTagsForAggregate(QualType Ty, llvm::Value *PtrToObj,
+                                     llvm::InsertPosition IPoint,
+                                     const Expr *Init = nullptr);
+
+  /// Queue a PPC global so that its declared tags are baked into its static
+  /// initializer during module finalization. Ty is the declared AST type; a
+  /// padded initializer can have a different LLVM type.
+  void PPExtInitGlobVar(llvm::GlobalVariable *GV, QualType Ty);
+
   bool lookupRepresentativeDecl(StringRef MangledName,
                                 GlobalDecl &Result) const;
 
@@ -1873,8 +1890,6 @@ private:
   // PP-Extension
   clang::Type *PPExtGetTypeByName(StringRef TypeNameExtracted);
   void HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD);
-  void PPExtInitGlobVar(llvm::GlobalVariable *GV);
-  void PPExtInitStackAllocatedVars(llvm::Function *F);
 
   void PPExtInitGenOrSpec(llvm::InsertPosition IPoint, StringRef Name,
                           llvm::Value *ParentObject);
@@ -1884,8 +1899,8 @@ private:
   llvm::Value *PPExtGetTableIndex(llvm::BasicBlock *BB, llvm::Function *F,
                                   const FunctionDecl::MMParams &Gens);
   void PPExtEmitGlobalTags();
-  // Globals of PP types, their tags go to the initializer: {global, type}
-  std::vector<std::pair<std::string, std::string>> PPGlobalTagInits;
+  // A padded initializer can have a different IR type from the declared type.
+  std::vector<std::pair<std::string, QualType>> PPGlobalTagInits;
 
   void AddPPSpecialization(llvm::Function *F,
                            const FunctionDecl::MMParams &Gens);
@@ -1920,12 +1935,10 @@ private:
   ExtractDefaultPPMMImplementation(llvm::Function *F,
                                    const clang::FunctionDecl *FD);
 
-  void PPExtInitTypeTagsForAggregate(llvm::Type *AggregateTy,
-                                      llvm::Value *PtrToObj,
-                                      llvm::InsertPosition IPoint);
-  void PPExtInitTypeTagsRecursively(StringRef NameOfVariable,
-                                    llvm::Value *PtrToObjForGEP,
-                                    llvm::InsertPosition IPoint);
+  void PPExtInitTypeTagsRecursively(const clang::Type *Ty,
+                                   llvm::Value *PtrToObjForGEP,
+                                   llvm::InsertPosition IPoint,
+                                   const Expr *Init = nullptr);
 
   enum class InsertPrintfPos { Default, BeforeFirstInstr, BeforeRet };
   llvm::CallInst *
