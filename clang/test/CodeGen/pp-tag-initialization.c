@@ -9,6 +9,19 @@ struct Figure { int color; } < struct Circle; >;
 int visit<struct Figure *f>() { return 0; }
 int visit<struct Figure.Circle *f>() { return 1; }
 
+// A generalization holding an array of specializations: the tag walk must
+// reach one record level down and any number of array levels.
+struct FigureHolder {
+  struct Figure.Circle figures[2][2];
+} <>;
+
+// Returns an object whose runtime tag (Figure) differs from its declared one.
+struct Figure.Circle make_figure(void) {
+  struct Figure.Circle r = {{4}, {9}};
+  init_spec(Figure, &r);
+  return r;
+}
+
 // Clang may use a literal LLVM struct with explicit padding for this initializer.
 struct Figure.Circle global = {0};
 
@@ -62,5 +75,28 @@ int main(void) {
   // File-scope compound literals get the same global treatment.
   if (!visit<file_scope_cl>())
     return 7;
+
+  // Copy-like aggregate expressions preserve the source's runtime tag: a
+  // dereference, a function result and a conditional operand.
+  struct Figure.Circle via_ptr = *&source;
+  struct Figure.Circle via_call = make_figure();
+  volatile int pick = 1;
+  struct Figure.Circle via_cond = pick ? (struct Figure.Circle){0} : source;
+  volatile int pick0 = 0;
+  struct Figure.Circle via_cond0 = pick0 ? (struct Figure.Circle){0} : source;
+  if (visit<&via_ptr>() || visit<&via_call>() || visit<&via_cond0>())
+    return 8;
+  // The conditional branch that produced the fresh object carries its tag.
+  if (!visit<&via_cond>())
+    return 9;
+
+  // Nested record and array levels: a copied element keeps the runtime tag,
+  // fresh and omitted (filler) elements get the declared one.
+  struct FigureHolder holder = {{{source, {0}}}};
+  if (visit<&holder.figures[0][0]>())
+    return 10;
+  if (!visit<&holder.figures[0][1]>() || !visit<&holder.figures[1][0]>() ||
+      !visit<&holder.figures[1][1]>())
+    return 11;
   return 0;
 }

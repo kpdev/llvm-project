@@ -6998,8 +6998,16 @@ bool CodeGenModule::PPExtNeedsTypeTags(QualType Ty) const {
 }
 
 void CodeGenModule::PPExtInitGlobVar(llvm::GlobalVariable *GV, QualType Ty) {
-  if (PPExtNeedsTypeTags(Ty))
-    PPGlobalTagInits.emplace_back(GV->getName().str(), Ty);
+  if (!PPExtNeedsTypeTags(Ty))
+    return;
+  // One global can reach several registration paths (ordinary globals, static
+  // locals, file-scope compound literals). Register each one only once so
+  // PPExtEmitGlobalTags does not bake the tags twice or emit a second
+  // initializer function.
+  for (const auto &Entry : PPGlobalTagInits)
+    if (Entry.first == GV->getName())
+      return;
+  PPGlobalTagInits.emplace_back(GV->getName().str(), Ty);
 }
 
 // Path of struct/array indices to the element of type Target at Offset
@@ -8122,8 +8130,11 @@ void CodeGenModule::HandlePPExtensionMethods(llvm::Function *F, GlobalDecl GD) {
 // from the declared specialization. Only initialize newly constructed
 // objects. Initializer lists, implicit value initialization and compound
 // literals construct a fresh object, and a scalar expression is a value, not
-// a copy. Anything else of aggregate type (a reference to an existing record
-// or array) preserves the source's tags.
+// a copy. Every other aggregate-typed expression (a dereference, a call
+// result, a conditional or cast operand) denotes an existing object whose
+// tag rides along in the copied bytes, so aggregate type alone is a precise
+// enough proxy in C: fresh PPC objects only ever come from the three
+// excluded forms.
 static bool PPExtIsCopyInit(const Expr *Init) {
   if (!Init)
     return false;
