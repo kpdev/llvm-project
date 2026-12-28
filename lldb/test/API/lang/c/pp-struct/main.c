@@ -19,8 +19,7 @@ struct RectangleCover {
 Figure + < struct RectangleCover; >;
 RectangleCover + < struct Triangle; >;
 
-// A pointer variant specialization: its mangled name carries a "_pp_ptr"
-// suffix which must render as "*" in the display name.
+// A tagged specialization with an underlying pointer type.
 struct PtrGen {
   int unused;
 } < Ptr : Circle*; >;
