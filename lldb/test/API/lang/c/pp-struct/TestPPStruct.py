@@ -33,7 +33,7 @@ class TestPPStructTypes(TestBase):
         # the init_spec() call executed in main().
         self.expect(
             "frame variable sp",
-            substrs=["(color = 1, a = 5, b = 6)", "tag = 0"],
+            substrs=["(color = 1, a = 5, b = 6, tag = 0)"],
         )
         self.expect(
             "frame variable sp",
