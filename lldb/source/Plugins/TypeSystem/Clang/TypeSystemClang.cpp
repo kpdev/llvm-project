@@ -35,6 +35,7 @@
 #include "clang/Basic/FileManager.h"
 #include "clang/Basic/FileSystemOptions.h"
 #include "clang/Basic/LangStandard.h"
+#include "clang/Basic/PPIdentifier.h"
 #include "clang/Basic/SourceManager.h"
 #include "clang/Basic/TargetInfo.h"
 #include "clang/Basic/TargetOptions.h"
@@ -44,6 +45,7 @@
 #include "clang/Lex/ModuleMap.h"
 #include "clang/Sema/Sema.h"
 
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Signals.h"
 #include "llvm/Support/Threading.h"
 
@@ -3825,6 +3827,46 @@ ConstString TypeSystemClang::GetTypeName(lldb::opaque_compiler_type_t type,
   return ConstString(qual_type.getAsString(GetTypePrintingPolicy()));
 }
 
+/// Rewrite PP extension record names embedded in a printed type string from
+/// their generated form ("__pp_struct_Figure__Circle") to the source-level
+/// canonical form ("Figure.Circle"). Tokens that only look like identifiers
+/// are left untouched.
+static std::string CanonicalizePPTypeNames(llvm::StringRef type_name) {
+  constexpr llvm::StringLiteral prefix = "__pp_struct_";
+  if (!type_name.contains(prefix))
+    return type_name.str();
+
+  auto is_ident_char = [](char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '$';
+  };
+
+  std::string result;
+  result.reserve(type_name.size());
+  size_t pos = 0;
+  while (pos < type_name.size()) {
+    size_t start = type_name.find(prefix, pos);
+    if (start == llvm::StringRef::npos) {
+      result.append(type_name.substr(pos));
+      break;
+    }
+    // Only rewrite a whole identifier token; the prefix may otherwise be part
+    // of a longer user-defined identifier.
+    if (start > 0 && is_ident_char(type_name[start - 1])) {
+      result.append(type_name.substr(pos, start + prefix.size() - pos));
+      pos = start + prefix.size();
+      continue;
+    }
+    size_t end = start + prefix.size();
+    while (end < type_name.size() && is_ident_char(type_name[end]))
+      ++end;
+    result.append(type_name.substr(pos, start - pos));
+    result.append(
+        clang::GetPPCanonicalSpecName(type_name.substr(start, end - start)));
+    pos = end;
+  }
+  return result;
+}
+
 ConstString
 TypeSystemClang::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   if (!type)
@@ -3836,7 +3878,8 @@ TypeSystemClang::GetDisplayTypeName(lldb::opaque_compiler_type_t type) {
   printing_policy.SuppressScope = false;
   printing_policy.SuppressUnwrittenScope = true;
   printing_policy.SuppressInlineNamespace = true;
-  return ConstString(qual_type.getAsString(printing_policy));
+  return ConstString(
+      CanonicalizePPTypeNames(qual_type.getAsString(printing_policy)));
 }
 
 uint32_t
