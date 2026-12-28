@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - pp-extension-v21.1.8
-      - fix/ppc-tag-initialization
+      - pp-lldb-tag-display
       - ci/lldb-build-test
   pull_request:
     branches:
