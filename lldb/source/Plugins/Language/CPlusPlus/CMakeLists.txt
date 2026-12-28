@@ -35,6 +35,7 @@ add_lldb_library(lldbPluginCPlusPlusLanguage PLUGIN
   LibStdcppUniquePointer.cpp
   MsvcStl.cpp
   MsvcStlSmartPointer.cpp
+  PPStruct.cpp
   MSVCUndecoratedNameParser.cpp
 
   LINK_COMPONENTS

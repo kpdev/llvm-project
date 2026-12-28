@@ -42,6 +42,7 @@
 #include "CxxStringTypes.h"
 #include "Generic.h"
 #include "LibCxx.h"
+#include "PPStruct.h"
 #include "LibCxxAtomic.h"
 #include "LibCxxVariant.h"
 #include "LibStdcpp.h"
@@ -1799,6 +1800,21 @@ std::unique_ptr<Language::TypeScavenger> CPlusPlusLanguage::GetTypeScavenger() {
   return std::unique_ptr<TypeScavenger>(new CPlusPlusTypeScavenger());
 }
 
+static void LoadPPFormatters(lldb::TypeCategoryImplSP cpp_category_sp) {
+  if (!cpp_category_sp)
+    return;
+
+  // PP extension records are generated C records whose DWARF name starts with
+  // "__pp_struct_". Present them as flat source-level records.
+  SyntheticChildren::Flags pp_synth_flags;
+  pp_synth_flags.SetCascades(true).SetSkipPointers(false).SetSkipReferences(
+      false);
+  AddCXXSynthetic(cpp_category_sp,
+                  lldb_private::formatters::PPStructSyntheticFrontEndCreator,
+                  "PP extension record synthetic children",
+                  "^__pp_struct_.+$", pp_synth_flags, true);
+}
+
 lldb::TypeCategoryImplSP CPlusPlusLanguage::GetFormatters() {
   static llvm::once_flag g_initialize;
   static TypeCategoryImplSP g_category;
@@ -1816,6 +1832,7 @@ lldb::TypeCategoryImplSP CPlusPlusLanguage::GetFormatters() {
       LoadMsvcStlFormatters(g_category);
       LoadCommonStlFormatters(g_category);
       LoadSystemFormatters(g_category);
+      LoadPPFormatters(g_category);
     }
   });
   return g_category;
