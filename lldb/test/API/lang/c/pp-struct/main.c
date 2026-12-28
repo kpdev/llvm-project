@@ -29,5 +29,7 @@ int main(void) {
   struct Figure.Circle *sp_ptr = &sp;
   struct Figure.RectangleCover.Triangle nested = {{2}, {{0}}};
   struct PtrGen.Ptr ptr_obj;
+  // Flip the runtime specialization tag of sp after construction.
+  init_spec(Figure, &sp);
   return sp.color + nested.color + ptr_obj.unused; // Set break point at this line.
 }

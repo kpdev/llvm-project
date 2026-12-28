@@ -29,9 +29,11 @@ class TestPPStructTypes(TestBase):
 
         # The synthetic children are the logical fields: the generated
         # __pp_head/__pp_tail/__pp_specialization_type machinery is hidden.
+        # The runtime tag is exposed as a synthetic "tag" child and reflects
+        # the init_spec() call executed in main().
         self.expect(
             "frame variable sp",
-            substrs=["(color = 1, a = 5, b = 6)"],
+            substrs=["(color = 1, a = 5, b = 6)", "tag = 0"],
         )
         self.expect(
             "frame variable sp",

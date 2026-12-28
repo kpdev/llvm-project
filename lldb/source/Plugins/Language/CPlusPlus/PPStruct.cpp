@@ -75,6 +75,12 @@ private:
   /// the generated head/tail chain where present.
   void Collect(ValueObjectSP obj);
 
+  /// Append the runtime specialization tag (the hidden
+  /// __pp_specialization_type field) as a synthetic "tag" child. The tag is
+  /// stored in the __pp_head record for specialization levels; a plain
+  /// generalization record carries it directly.
+  void CollectTag(ValueObjectSP obj);
+
   std::vector<ValueObjectSP> m_children;
 };
 
@@ -113,11 +119,32 @@ void PPStructFrontend::Collect(ValueObjectSP obj) {
   }
 }
 
+void PPStructFrontend::CollectTag(ValueObjectSP obj) {
+  if (!obj)
+    return;
+
+  // The runtime tag lives in __pp_head.__pp_specialization_type for
+  // specialization levels. A plain generalization record carries the field
+  // directly (it has no __pp_head).
+  ValueObjectSP tag = obj->GetChildMemberWithName(kPPSpecTypeField);
+  if (!tag)
+    if (ValueObjectSP head = obj->GetChildMemberWithName(kPPHeadField))
+      tag = head->GetChildMemberWithName(kPPSpecTypeField);
+  if (!tag)
+    return;
+
+  // Expose the runtime value under the source-level name "tag". The clone
+  // reads the field from the inferior, so it reflects any init_spec() call
+  // that changed the specialization after construction.
+  m_children.push_back(tag->Clone(ConstString("tag")));
+}
+
 lldb::ChildCacheState PPStructFrontend::Update() {
   m_children.clear();
   if (!IsPPStructValueObject(m_backend))
     return lldb::ChildCacheState::eRefetch;
   Collect(m_backend.GetSP());
+  CollectTag(m_backend.GetSP());
   return lldb::ChildCacheState::eRefetch;
 }
 
